@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Build the test PDFs in tests/fixtures.
+
+Each one reproduces a way real documents leak what their authors meant to remove. Every secret
+is fictional. Needs: pymupdf reportlab pikepdf pillow, plus the qpdf command.
+
+    python tools/make_fixtures.py tests/fixtures
+"""
+import io
+import os
+import subprocess
+import sys
+
+import pikepdf
+import pymupdf
+from PIL import Image
+from reportlab.lib.pagesizes import letter
+from reportlab.pdfgen import canvas
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "tests/fixtures"
+os.makedirs(OUT, exist_ok=True)
+
+
+def path(name):
+    return os.path.join(OUT, name)
+
+
+def memo(c, lines, y=720):
+    c.setFont("Helvetica", 11)
+    for line in lines:
+        c.drawString(72, y, line)
+        y -= 16
+    return y
+
+
+# 1. Black boxes drawn over text that is still there.
+c = canvas.Canvas(path("blackbox.pdf"), pagesize=letter)
+c.setTitle("Settlement summary")
+c.setAuthor("Records Office")
+c.setFont("Helvetica-Bold", 14)
+c.drawString(72, 750, "SETTLEMENT SUMMARY")
+memo(c, [
+    "The parties agreed to settle the claim on the terms below.",
+    "Claimant: Jordan Vale of 14 Harbor Lane, Port Ellis",
+    "Amount paid: $2,450,000 in two instalments",
+    "The respondent admits no liability.",
+])
+c.setFillColorRGB(0, 0, 0)
+c.rect(120, 702, 290, 13, fill=1, stroke=0)   # covers the claimant line after "Claimant:"
+c.rect(140, 686, 100, 13, fill=1, stroke=0)   # covers the amount
+c.showPage()
+c.save()
+
+# 2. Redacted properly, but saved incrementally: the original is still in the file.
+c = canvas.Canvas(path("_base.pdf"), pagesize=letter)
+c.setTitle("Internal review")
+c.setAuthor("A. Mercer")
+c.setCreator("Draft Writer 3.1")
+memo(c, [
+    "INTERNAL REVIEW - DRAFT",
+    "Source for the leak: the night shift supervisor, K. Osei",
+    "Next step: interview the warehouse staff on Friday.",
+])
+c.showPage()
+memo(c, ["Appendix: call logs for March, 41 entries."])
+c.showPage()
+c.save()
+doc = pymupdf.open(path("_base.pdf"))
+doc.save(path("incremental.pdf"))
+doc.close()
+doc = pymupdf.open(path("incremental.pdf"))
+page = doc[0]
+for r in page.search_for("the night shift supervisor, K. Osei"):
+    page.add_redact_annot(r, fill=(0, 0, 0))
+page.apply_redactions()
+doc.set_metadata({**doc.metadata, "author": "Legal Dept", "modDate": "D:20260304101500+00'00'"})
+doc.saveIncr()
+doc.close()
+doc = pymupdf.open(path("incremental.pdf"))
+doc.delete_page(1)
+doc.set_metadata({**doc.metadata, "modDate": "D:20260305093000+00'00'"})
+doc.saveIncr()
+doc.close()
+os.remove(path("_base.pdf"))
+
+# 3. Hidden in plain sight: white text, invisible text, tiny text, off-page text, an
+#    unapplied redaction mark, a comment, an attachment, and a photo with GPS in its EXIF.
+c = canvas.Canvas(path("_hidden.pdf"), pagesize=letter)
+c.setTitle("Quarterly newsletter")
+memo(c, ["QUARTERLY NEWSLETTER", "Everything is on schedule for the spring launch."])
+c.setFillColorRGB(1, 1, 1)
+c.drawString(72, 600, "white text: launch slips to August, do not tell the board")
+c.setFillColorRGB(0, 0, 0)
+c.saveState()  # render mode is part of the graphics state: keep it to this line
+t = c.beginText(72, 580)
+t.setTextRenderMode(3)
+t.setFont("Helvetica", 11)
+t.textLine("invisible text: budget overrun 38 percent")
+c.drawText(t)
+c.restoreState()
+c.setFont("Helvetica", 0.5)
+c.drawString(72, 560, "tiny text: vendor kickback account 4471")
+c.setFont("Helvetica", 11)
+c.drawString(72, 1400, "off-page text: draft paragraph removed by editor")
+c.drawString(72, 520, "Contact the press office for details.")
+c.showPage()
+c.save()
+doc = pymupdf.open(path("_hidden.pdf"))
+page = doc[0]
+r = page.search_for("press office")[0]
+page.add_redact_annot(r, fill=(0, 0, 0))  # marked, never applied
+a = page.add_text_annot((400, 100), "Reviewer note: remove the August date before sending")
+a.set_info(title="M. Ruiz")
+a.update()
+img = Image.new("RGB", (64, 48), (200, 120, 40))
+exif = Image.Exif()
+exif[0x010F] = "Pixel"
+exif[0x0110] = "Pixel 9 Pro"
+exif[0x0132] = "2026:02:11 16:42:05"
+gps = {1: "N", 2: (51.0, 30.0, 26.5), 3: "W", 4: (0.0, 7.0, 39.9)}
+exif[0x8825] = gps
+buf = io.BytesIO()
+img.save(buf, "JPEG", exif=exif.tobytes())
+page.insert_image(pymupdf.Rect(400, 600, 464, 648), stream=buf.getvalue())
+doc.embfile_add("salaries.csv", b"name,salary\nA. Mercer,182000\nK. Osei,64000\n", filename="salaries.csv")
+doc.set_xml_metadata("""<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"
+ xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<xmp:CreateDate>2026-02-10T09:12:00Z</xmp:CreateDate>
+<xmp:CreatorTool>Microsoft Word for Microsoft 365</xmp:CreatorTool>
+<xmpMM:DocumentID>uuid:1b4e28ba-2fa1-11d2-883f-0016d3cca427</xmpMM:DocumentID>
+<xmpMM:History><rdf:Seq>
+<rdf:li rdf:parseType="Resource"><stEvt:action>created</stEvt:action><stEvt:when>2026-02-10T09:12:00Z</stEvt:when><stEvt:softwareAgent>Microsoft Word for Microsoft 365</stEvt:softwareAgent></rdf:li>
+<rdf:li rdf:parseType="Resource"><stEvt:action>saved</stEvt:action><stEvt:when>2026-02-12T17:03:41Z</stEvt:when><stEvt:softwareAgent>Adobe Acrobat Pro 24.1</stEvt:softwareAgent><stEvt:changed>/</stEvt:changed></rdf:li>
+</rdf:Seq></xmpMM:History>
+<dc:creator><rdf:Seq><rdf:li>Mira Ruiz</rdf:li></rdf:Seq></dc:creator>
+</rdf:Description></rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>""")
+doc.save(path("hidden.pdf"))
+doc.close()
+os.remove(path("_hidden.pdf"))
+
+# 4. Content replaced, old version left behind as an object nothing points to any more
+#    (what some editors leave after "delete" when they rewrite the file without cleaning up).
+def raw_pdf(objs):
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offs = []
+    for i, body in enumerate(objs, 1):
+        offs.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    x = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offs:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+    return bytes(out)
+
+
+def stream(data, extra=b""):
+    import zlib
+    z = zlib.compress(data)
+    return b"<< /Length %d /Filter /FlateDecode%s >>\nstream\n" % (len(z), extra) + z + b"\nendstream"
+
+
+new_text = b"BT /F1 11 Tf 72 720 Td (Press release: results will be published on 1 May.) Tj ET"
+old_text = b"BT /F1 11 Tf 72 720 Td (Press release: results will be published on 1 May.) Tj 0 -16 Td (Preliminary figure: 12,400 cases.) Tj ET"
+with open(path("orphan.pdf"), "wb") as f:
+    f.write(raw_pdf([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        stream(new_text),
+        stream(old_text),
+    ]))
+
+# 5. Same incremental file through qpdf: object streams + xref streams, and linearized.
+subprocess.run(["qpdf", "--object-streams=generate", path("blackbox.pdf"), path("objstm.pdf")], check=True)
+subprocess.run(["qpdf", "--linearize", path("blackbox.pdf"), path("linearized.pdf")], check=True)
+
+print("fixtures in", OUT)
+for f in sorted(os.listdir(OUT)):
+    print(f"  {f:20} {os.path.getsize(path(f)):7} bytes")

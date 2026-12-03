@@ -1,0 +1,36 @@
+[package]
+name = "palimpsest"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "PDF archaeology: rebuild every earlier version of a PDF, recover text under failed redactions, and dig out what was deleted or hidden"
+repository = "https://github.com/GPTmadeit/palimpsest"
+readme = "README.md"
+
+[[bin]]
+name = "palimpsest"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4", features = ["derive"] }
+aes = "0.8"
+flate2 = "1"
+md-5 = "0.10"
+self-replace = "1"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "3", features = ["json"] }
+weezl = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1
