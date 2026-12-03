@@ -90,6 +90,12 @@ pub struct PageScan {
     pub ocr: bool,
     pub visible_lines: Vec<String>,
     pub all_lines: Vec<String>,
+    /// Why each glyph (by index into `page.glyphs`) can't be seen, if it can't.
+    #[allow(dead_code)]
+    pub kinds: Vec<Option<Kind>>,
+    /// The glyph is part of a reported finding (not layout noise below the thresholds).
+    #[allow(dead_code)]
+    pub reported: Vec<bool>,
 }
 
 pub fn page_box(pdf: &Pdf, rev: usize, page: &Dict) -> Rect {
@@ -161,6 +167,7 @@ pub fn scan_page(pdf: &Pdf, rev: usize, n: usize, page_dict: &Dict) -> PageScan 
     // Spans per line.
     let lines = layout::lines(&page, &|_| true);
     let mut hidden = Vec::new();
+    let mut reported = vec![false; page.glyphs.len()];
     for line in &lines {
         let mut i = 0;
         while i < line.glyphs.len() {
@@ -209,6 +216,9 @@ pub fn scan_page(pdf: &Pdf, rev: usize, n: usize, page_dict: &Dict) -> PageScan 
                     Rect::new(a.x0.min(r.x0), a.y0.min(r.y0), a.x1.max(r.x1), a.y1.max(r.y1))
                 });
                 let (k, detail) = if k == Kind::Covered && is_redaction_label(&text) { (Kind::CoveredLabel, format!("{detail}; it is a redaction label, not the redacted content")) } else { (k, detail) };
+                for &g in span {
+                    reported[g] = true;
+                }
                 hidden.push(Hidden { page: n, kind: k, text, context, detail, rect });
             }
             i = j + 1;
@@ -216,7 +226,8 @@ pub fn scan_page(pdf: &Pdf, rev: usize, n: usize, page_dict: &Dict) -> PageScan 
     }
     let visible_lines = layout::page_text(&page, &|i| kinds[i].is_none());
     let all_lines = layout::page_text(&page, &|_| true);
-    PageScan { page, hidden, ocr, visible_lines, all_lines }
+    let kinds = kinds.into_iter().map(|k| k.map(|(k, _)| k)).collect();
+    PageScan { page, hidden, ocr, visible_lines, all_lines, kinds, reported }
 }
 
 /// The colour of the last thing painted under this glyph, if the text matches it: (background

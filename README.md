@@ -20,7 +20,34 @@ palimpsest reads a PDF at the level of its bytes and digs all of that out:
   - camera, time and **GPS from photos' EXIF**;
   - a merged timeline of all of it.
 
-It needs nothing else installed. It decrypts files that are "protected" but open without a password (RC4 and AES-128/256), and takes `--password` for files that need one.
+It comes as a desktop app with an animated x-ray view of each page, and as a command-line tool. It needs nothing else installed. It decrypts files that are "protected" but open without a password (RC4 and AES-128/256), and takes `--password` for files that need one.
+
+## The app
+
+Run `palimpsest` with no arguments, or `palimpsest gui file.pdf`, and drop a PDF on the window.
+
+![The x-ray view peels black boxes and a highlighter off a LibreOffice document](docs/screenshots/xray.png)
+
+- **Each page, rebuilt from its own drawing commands.** Text, boxes, images and scans are drawn in the order the file paints them, so what you see is the page a reader sees.
+- **X-ray** (`X`, or the switch). The page turns into dark film and dark ink turns light. Covering boxes fade to dashed outlines, and the text under them glows amber. White, invisible, off-page and microscopic text lights up cyan. Text too small to read gets a magnified label. Covered text that sits under a visible label (an old redaction label under a new one) floats up into its own tag.
+- **Click any finding** and the camera flies to it, switching to the right version and page, with a pulse on the spot.
+- **The version scrubber** steps through every save inside the file. Words that a later save removed are struck through in red, and added words are underlined in green. A banner marks pages that a later version deletes. Right-click a version to save it as its own PDF.
+- **Side panel tabs:**
+  - Findings;
+  - Versions, on a timeline;
+  - Leftovers, with their recovered text;
+  - Traces: people, software, comments, form values, attachments, and photo GPS with a map link;
+  - a Timeline of every dated event.
+- **Export everything** writes the same folder as `--extract`.
+- **Controls:** drag to pan, scroll to zoom, double-click or `F` to fit. `←`/`→` change page and `[`/`]` change version. Click the page number to type one.
+
+| Text placed off the page, white, invisible and microscopic | A deletion between versions | Old labels under new boxes (Mueller report) |
+|---|---|---|
+| ![hidden](docs/screenshots/hidden.png) | ![versions](docs/screenshots/versions.png) | ![labels](docs/screenshots/labels.png) |
+
+Nothing leaves your computer: there are no network calls except `palimpsest update`.
+
+## The command line
 
 ```
 $ palimpsest incremental.pdf
@@ -63,7 +90,9 @@ Download the binary for your platform from the [latest release](https://github.c
 ## Use
 
 ```sh
-palimpsest file.pdf                      # the full report (same as: palimpsest dig file.pdf)
+palimpsest                               # open the app
+palimpsest gui file.pdf                  # open a file in the app
+palimpsest file.pdf                      # the full report in the terminal (same as: palimpsest dig file.pdf)
 palimpsest file.pdf --extract out/       # also save every version, recovered text, leftovers, attachments
 palimpsest file.pdf --json               # machine-readable report
 palimpsest file.pdf --all                # every detail, not just the highlights
@@ -113,7 +142,7 @@ palimpsest --password secret locked.pdf  # files that need a password to open
   - content replaced with the old object left behind;
   - the same files as object streams, linearized, and encrypted (RC4 40/128-bit and AES-128/256, through qpdf), plus a password-locked file.
 
-  There are 32 unit tests.
+  There are 35 unit tests.
 - **A real LibreOffice document.** A Writer file with names blacked out using a black character background, plus a black rectangle shape over a sentence, exported to PDF. palimpsest recovered all three passages, to the letter.
 - **Real public PDFs:**
   - IRS forms (Designer, with XFA and incremental saves);
@@ -144,6 +173,6 @@ Use it on documents you are entitled to examine. Recovered text can be personal 
 
 - Real test documents: US Internal Revenue Service forms, the US Department of Justice's 2020 release of the Special Counsel's report, US Courts form AO 240, and *Attention Is All You Need* (Vaswani et al., arXiv:1706.03762). All were used for testing only and none are distributed here.
 - Test fixtures were generated with [ReportLab](https://www.reportlab.com/), [PyMuPDF](https://pymupdf.readthedocs.io/), [pikepdf](https://pikepdf.readthedocs.io/), [qpdf](https://qpdf.sourceforge.io/) and [LibreOffice](https://www.libreoffice.org/).
-- Rust crates: flate2, weezl, aes, md-5, sha2, chrono, clap, serde, ureq, self-replace.
+- Rust crates: [egui/eframe](https://github.com/emilk/egui) (the app), image, rfd, flate2, weezl, aes, md-5, sha2, chrono, clap, serde, ureq, self-replace.
 
 MIT licensed.

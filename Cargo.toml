@@ -1,6 +1,6 @@
 [package]
 name = "palimpsest"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "PDF archaeology: rebuild every earlier version of a PDF, recover text under failed redactions, and dig out what was deleted or hidden"
@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rfd = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 clap = { version = "4", features = ["derive"] }
 aes = "0.8"

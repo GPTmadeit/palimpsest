@@ -49,6 +49,11 @@ pub struct Scanned {
 }
 
 pub fn scan(pdf: &Pdf) -> Scanned {
+    scan_with(pdf, &|_, _| {})
+}
+
+/// `progress(revision, share done 0..1)` is called as pages are read.
+pub fn scan_with(pdf: &Pdf, progress: &dyn Fn(usize, f32)) -> Scanned {
     let sigs = meta::signatures(pdf);
     let mut revs: Vec<RevInfo> = Vec::new();
     let mut text: Vec<Vec<Vec<String>>> = Vec::new();
@@ -63,6 +68,7 @@ pub fn scan(pdf: &Pdf) -> Scanned {
         let mut hid = Vec::new();
         let mut annots = 0;
         for (i, (_, d)) in pages.iter().enumerate() {
+            progress(r, i as f32 / pages.len().max(1) as f32);
             let s = hidden::scan_page(pdf, r, i + 1, d);
             if s.ocr && r == pdf.last() {
                 ocr_pages.push(i + 1);

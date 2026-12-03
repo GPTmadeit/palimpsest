@@ -747,11 +747,26 @@ fn image_is_dark(pdf: &Pdf, s: &crate::obj::Stream) -> bool {
     if w <= 0 || h <= 0 || w * h > 1_000_000 || bpc != 8 {
         return false;
     }
+    // Only plain colour spaces: in an Indexed image the bytes are palette positions, not shades.
+    let plain = match s.dict.get("ColorSpace") {
+        Some(Obj::Name(n)) => matches!(n.as_slice(), b"DeviceGray" | b"DeviceRGB" | b"G" | b"RGB"),
+        None => true,
+        _ => false,
+    };
+    if !plain {
+        return false;
+    }
     let crate::filters::Decoded::Data(d) = pdf.decode(s) else { return false };
     if d.is_empty() {
         return false;
     }
-    let mean = d.iter().map(|&b| b as f64).sum::<f64>() / d.len() as f64;
+    let n = d.len() as f64;
+    let mean = d.iter().map(|&b| b as f64).sum::<f64>() / n;
+    let var = d.iter().map(|&b| (b as f64 - mean).powi(2)).sum::<f64>() / n;
+    // A redaction block is uniform; a dark photo is not.
+    if var.sqrt() > 12.0 {
+        return false;
+    }
     let inverted = s.dict.get("Decode").and_then(Obj::as_array).and_then(|a| a.first().and_then(Obj::as_f64)) == Some(1.0);
     if inverted { mean > 235.0 } else { mean < 20.0 }
 }

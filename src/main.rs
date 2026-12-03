@@ -1,9 +1,11 @@
 //! palimpsest: PDF archaeology.
 
+mod analysis;
 mod content;
 mod crypt;
 mod doc;
 mod filters;
+mod gui;
 mod hidden;
 mod layout;
 mod meta;
@@ -14,17 +16,16 @@ mod revisions;
 mod text;
 mod update;
 
+use analysis::{analyse, when_of, write_extract};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use doc::Pdf;
 use hidden::Kind;
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "palimpsest", version, about = "PDF archaeology: rebuild every earlier version of a PDF, recover text under failed redactions, and dig out what was deleted or hidden.", after_help = "Run `palimpsest FILE.pdf` for the full report.")]
+#[command(name = "palimpsest", version, about = "PDF archaeology: rebuild every earlier version of a PDF, recover text under failed redactions, and dig out what was deleted or hidden. Run with no arguments to open the app.", after_help = "Run `palimpsest FILE.pdf` for the full report.")]
 struct Cli {
     /// No colour.
     #[arg(long, global = true)]
@@ -83,6 +84,10 @@ enum Cmd {
         /// Write the decoded stream to this file instead of printing it.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Open the window (also what running palimpsest with no arguments does).
+    Gui {
+        file: Option<PathBuf>,
     },
     /// Replace this program with the latest release.
     Update {
@@ -222,101 +227,6 @@ fn load(path: &Path) -> Result<Pdf> {
     Ok(Pdf::parse_with_password(data, PASSWORD.get().map(|p| p.as_bytes()).unwrap_or(b"")))
 }
 
-fn when_of(info: &std::collections::BTreeMap<String, String>) -> String {
-    info.get("ModDate").or(info.get("CreationDate")).and_then(|d| meta::pdf_date(d)).map(|d| d.format("%Y-%m-%d %H:%M %:z").to_string()).unwrap_or_else(|| "—".into())
-}
-
-/// Something someone tried to remove, recovered.
-#[derive(Serialize, Clone)]
-struct Recovered {
-    how: String,
-    page: usize,
-    text: String,
-    context: String,
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct Report {
-    file: String,
-    sha256: String,
-    bytes: usize,
-    pdf_version: String,
-    encrypted: bool,
-    rebuilt_xref: bool,
-    structure_notes: Vec<String>,
-    recovered: Vec<Recovered>,
-    hidden: Vec<hidden::Hidden>,
-    ocr_pages: Vec<usize>,
-    revisions: Vec<revisions::RevInfo>,
-    leftovers: Vec<orphans::Orphan>,
-    traces: meta::Traces,
-}
-
-/// Letters and digits only, lowercased: for comparing text laid out differently.
-fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
-}
-
-/// Text decoded with the wrong font comes out as symbols and replacement characters.
-fn readable(s: &str) -> bool {
-    let total = s.chars().filter(|c| !c.is_whitespace()).count();
-    let good = s.chars().filter(|c| c.is_alphanumeric() || ".,;:'\"()-–—$%&/?!".contains(*c)).count();
-    total > 0 && good * 10 >= total * 8 && !s.contains('\u{FFFD}')
-}
-
-fn analyse(pdf: &Pdf, path: &Path) -> Report {
-    let scanned = revisions::scan(pdf);
-    let last = pdf.last();
-    let final_text: std::collections::HashSet<String> = scanned.text[last].iter().flatten().cloned().collect();
-    let final_norm: std::collections::HashSet<String> = scanned.text.iter().flatten().flatten().map(|l| norm(l)).filter(|l| !l.is_empty()).collect();
-    let mut recovered = Vec::new();
-    // 1. Failed redactions in the final file.
-    let final_hidden = scanned.hidden[last].clone();
-    for h in final_hidden.iter().filter(|h| h.kind.rank() <= 1) {
-        recovered.push(Recovered { how: h.kind.label().into(), page: h.page, text: h.text.clone(), context: h.context.clone(), detail: h.detail.clone() });
-    }
-    // 2. Text removed by a later save: still in the earlier revision.
-    for r in &scanned.revs {
-        for c in &r.removed {
-            let gone_for_good = !final_text.contains(&c.line.replace(['⟦', '⟧'], ""));
-            if gone_for_good {
-                let when = when_of(&r.info);
-                let how = if r.pages_removed.is_empty() { format!("removed in revision {}", r.n) } else { format!("removed in revision {} (pages deleted: {})", r.n, r.pages_removed.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")) };
-                recovered.push(Recovered { how, page: c.page, text: c.words.clone(), context: c.line.clone(), detail: format!("revision {} still holds it; saved {when}", r.n - 1) });
-            }
-        }
-    }
-    // 3. Leftover objects whose text isn't in the final document or already recovered above.
-    let leftovers = orphans::find(pdf);
-    let known: std::collections::HashSet<String> = recovered.iter().flat_map(|r| [r.text.clone(), r.context.replace(['⟦', '⟧'], "")]).collect();
-    for o in &leftovers {
-        // New text only: not anywhere in any revision, not already recovered, and readable.
-        let fresh: Vec<&String> = o.text.iter().filter(|l| readable(l) && !final_norm.contains(&norm(l)) && !known.iter().any(|k| k.contains(l.as_str()) || l.contains(k.as_str()))).collect();
-        if !fresh.is_empty() && (o.what.contains("content") || o.what.contains("page") || o.what.contains("annotation") || o.what.contains("drawing")) {
-            for l in fresh {
-                recovered.push(Recovered { how: format!("left behind in object {}", o.num), page: 0, text: l.clone(), context: format!("⟦{l}⟧"), detail: format!("{} that nothing in the document uses any more", o.what) });
-            }
-        }
-    }
-    let mut sha = Sha256::new();
-    sha.update(&pdf.data);
-    Report {
-        file: path.display().to_string(),
-        sha256: update::hex(&sha.finalize()),
-        bytes: pdf.data.len(),
-        pdf_version: pdf.version.clone(),
-        encrypted: pdf.encrypted(),
-        rebuilt_xref: pdf.rebuilt,
-        structure_notes: pdf.notes.clone(),
-        recovered,
-        hidden: final_hidden.into_iter().filter(|h| h.kind.rank() > 1).collect(),
-        ocr_pages: scanned.ocr_pages.clone(),
-        revisions: scanned.revs,
-        leftovers,
-        traces: meta::traces(pdf),
-    }
-}
 
 fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) -> Result<()> {
     ui.banner("PDF archaeology");
@@ -609,72 +519,6 @@ fn shell_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) { s.to_string() } else { format!("'{}'", s.replace('\'', "'\\''")) }
 }
 
-fn safe_name(s: &str) -> String {
-    let n: String = s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
-    let n = n.trim_start_matches('.').to_string();
-    if n.is_empty() { "unnamed".into() } else { n.chars().take(120).collect() }
-}
-
-fn write_extract(pdf: &Pdf, rep: &Report, dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let w = |p: PathBuf, d: &[u8]| -> Result<()> {
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&p, d).with_context(|| format!("writing {}", p.display()))
-    };
-    for r in 0..pdf.revs.len() {
-        w(dir.join("versions").join(format!("rev-{}.pdf", r + 1)), pdf.revision_bytes(r))?;
-    }
-    let scanned_text = revisions::scan(pdf).text;
-    for (r, pages) in scanned_text.iter().enumerate() {
-        let mut s = String::new();
-        for (i, lines) in pages.iter().enumerate() {
-            s.push_str(&format!("──── page {} ────\n", i + 1));
-            for l in lines {
-                s.push_str(l);
-                s.push('\n');
-            }
-        }
-        w(dir.join("text").join(format!("rev-{}.txt", r + 1)), s.as_bytes())?;
-    }
-    let mut rec = String::new();
-    for r in &rep.recovered {
-        rec.push_str(&format!("[{}{}]\n{}\n({})\n\n", if r.page > 0 { format!("page {}, ", r.page) } else { String::new() }, r.how, r.context, r.detail));
-    }
-    for h in &rep.hidden {
-        rec.push_str(&format!("[page {}, {}]\n{}\n({})\n\n", h.page, h.kind.label(), h.context, h.detail));
-    }
-    w(dir.join("recovered.txt"), rec.as_bytes())?;
-    for o in &rep.leftovers {
-        let base = dir.join("leftovers");
-        if let Some((bytes, fmt, wd, ht, comps)) = &o.image {
-            match fmt.as_str() {
-                "DCTDecode" | "DCT" => w(base.join(format!("obj-{}.jpg", o.num)), bytes)?,
-                "JPXDecode" => w(base.join(format!("obj-{}.jp2", o.num)), bytes)?,
-                "raw" => match png::encode(bytes, *wd as usize, *ht as usize, *comps as usize) {
-                    Some(p) => w(base.join(format!("obj-{}.png", o.num)), &p)?,
-                    None => w(base.join(format!("obj-{}.bin", o.num)), bytes)?,
-                },
-                _ => w(base.join(format!("obj-{}.{}", o.num, fmt.to_lowercase())), bytes)?,
-            }
-        } else if !o.text.is_empty() {
-            w(base.join(format!("obj-{}.txt", o.num)), (o.text.join("\n") + "\n").as_bytes())?;
-        } else if !o.raw.is_empty() {
-            w(base.join(format!("obj-{}.bin", o.num)), &o.raw)?;
-        }
-    }
-    for a in &rep.traces.attachments {
-        w(dir.join("attachments").join(safe_name(&a.name)), &a.data)?;
-    }
-    let tail = pdf.appended();
-    if tail.iter().any(|c| !obj::is_ws(*c)) {
-        w(dir.join("appended.bin"), tail)?;
-    }
-    w(dir.join("report.json"), serde_json::to_string_pretty(rep)?.as_bytes())?;
-    Ok(())
-}
-
 fn pick_rev(pdf: &Pdf, n: Option<usize>) -> Result<usize> {
     let count = pdf.revs.len();
     match n {
@@ -805,7 +649,10 @@ fn run_update(check_only: bool) -> Result<()> {
 fn main() {
     // `palimpsest FILE` is short for `palimpsest dig FILE`.
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let commands = ["dig", "text", "diff", "revisions", "show", "update", "help"];
+    let commands = ["dig", "text", "diff", "revisions", "show", "update", "help", "gui"];
+    if args.len() == 1 {
+        args.push("gui".into());
+    }
     let mut k = 1;
     while k < args.len() {
         let a = args[k].to_string_lossy().into_owned();
@@ -833,6 +680,7 @@ fn main() {
         Cmd::Revisions { file, out } => run_revisions(file, out),
         Cmd::Show { file, object, rev, out } => run_show(file, *object, *rev, out.as_deref()),
         Cmd::Update { check } => run_update(*check),
+        Cmd::Gui { file } => gui::run(file.clone()),
     };
     if let Err(e) = r {
         eprintln!("palimpsest: {e:#}");
