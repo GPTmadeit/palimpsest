@@ -9,6 +9,12 @@ palimpsest reads a PDF at the level of its bytes and digs all of that out:
 - **Earlier versions.** Each incremental save adds a layer. palimpsest rebuilds every earlier version as a complete PDF and diffs them word by word, so you can see exactly what was taken out and when.
 - **Failed redactions.** It recovers text under black boxes, under black images and under box annotations. It also finds text blacked out with a highlighter (black on black) and redaction marks that were added but never applied.
 - **Redactions that were applied properly, measured.** The text is gone, but the hole isn't. palimpsest measures each one against the font, to a hundredth of a point, and checks which names fit. It also finds **ghost letters**: letters an embedded font still carries even though no text in the document draws them. Those are usually the letters of whatever was removed.
+- **Constellations of documents.** Give it a folder and it shows which files are related, as a live star map. It links them through fingerprints their authors never see:
+  - XMP document IDs that survive "Save As";
+  - the file ID every incremental save keeps;
+  - identical embedded pictures;
+  - font subsets cut in the same writing session;
+  - the same people and the same passages.
 - **Text hidden in plain sight:** white on white, invisible render mode, under 1 pt, off the page, clipped away, fully transparent, or in a switched-off layer.
 - **Leftovers.** Objects nothing in the document uses any more: replaced page content, removed pages and images, old annotations and old metadata. It reads the text out of them.
 - **Traces:**
@@ -59,6 +65,28 @@ palimpsest only names candidates when the measurement can tell them apart:
 - **When too many names fit**, it says how many and names none, so it never puts a random person's name next to a real redaction.
 
 ![Text recovered from an earlier version fits the hole left in the final one to 0.00 pt](docs/screenshots/oracle-recovered.png)
+
+### Constellations: how a pile of documents is related
+
+![28 PDFs as a star map: rewrites of one file, encrypted copies, a page lifted into a new file, the Mueller report quoted by two court filings](docs/screenshots/constellation.png)
+
+Drop several PDFs or a folder on the window, or click **a folder of PDFs** on the home screen. Each file becomes a star:
+- its size grows with the page count;
+- its colour shows what palimpsest found inside;
+- it gets spikes when there is something to see.
+
+Stars appear as files are read, and related ones pull together into constellations. Each kind of tie is its own coloured strand, with light running along it:
+
+| Strand | What it means |
+|---|---|
+| same source document | an XMP document ID both share, or one derived from the other |
+| same original file | the permanent first trailer ID: copies, re-saves, encrypted or linearized versions |
+| same picture | an embedded image identical byte for byte |
+| fonts from one session | a font subset tag (the random `ABCDEF+` in `ABCDEF+Arial`) both carry. Tags are drawn at random each time a file is written, so a shared one means the files were written together, or one was built from the other. Placeholder tags such as `AAAAAA+` are ignored. |
+| same passages | at least three runs of eight words in common |
+| same person | the same author or commenter (shown, but not used to group) |
+
+Click a star for everything that ties it to the others, with the evidence. Double-click to open it, and **‹ Constellation** takes you back. On the command line: `palimpsest link FOLDER` (`--json`, `--all`).
 
 | Text placed off the page, white, invisible and microscopic | A deletion between versions | Old labels under new boxes (Mueller report) |
 |---|---|---|
@@ -118,6 +146,8 @@ palimpsest file.pdf --all                # every detail, not just the highlights
 palimpsest file.pdf --guess names.txt    # test suspects against each redaction (a file, one per line)
 palimpsest file.pdf -g "Ann Lee,Bo Park" # ...or names separated by commas
 
+palimpsest link folder/                  # which documents are related, and why
+palimpsest gui folder/                   # ...as a star map
 palimpsest revisions file.pdf out/       # each earlier version as its own PDF: rev-1.pdf, rev-2.pdf, ...
 palimpsest diff file.pdf                 # what changed from the first version to the last, word by word
 palimpsest diff file.pdf --from 2 --to 3
@@ -165,7 +195,7 @@ palimpsest --password secret locked.pdf  # files that need a password to open
   - a redaction applied properly with PyMuPDF over a word-processor-style font subset, where the following text is kept in place as Acrobat does (PyMuPDF itself shifts it by one letter's width);
   - the same files as object streams, linearized, and encrypted (RC4 40/128-bit and AES-128/256, through qpdf), plus a password-locked file.
 
-  There are 40 unit tests.
+  There are 43 unit tests.
 - **A real LibreOffice document.** A Writer file with names blacked out using a black character background, plus a black rectangle shape over a sentence, exported to PDF. palimpsest recovered all three passages, to the letter.
 - **Real public PDFs:**
   - IRS forms (Designer, with XFA and incremental saves);

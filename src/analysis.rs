@@ -40,6 +40,9 @@ pub struct Report {
     pub traces: meta::Traces,
     /// Applied redactions measured against the font, and letters the fonts still carry.
     pub oracle: crate::oracle::Oracle,
+    /// The final version's text, page by page.
+    #[serde(skip)]
+    pub final_text: Vec<Vec<String>>,
 }
 
 pub fn when_of(info: &std::collections::BTreeMap<String, String>) -> String {
@@ -126,6 +129,7 @@ pub fn analyse_guessing(pdf: &Pdf, path: &Path, guesses: &[String], progress: &d
         leftovers,
         traces: meta::traces(pdf),
         oracle,
+        final_text: scanned.text.get(last).cloned().unwrap_or_default(),
     }
 }
 

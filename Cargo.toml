@@ -1,6 +1,6 @@
 [package]
 name = "palimpsest"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "PDF archaeology: rebuild every earlier version of a PDF, recover text under failed redactions, and dig out what was deleted or hidden"

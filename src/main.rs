@@ -1,6 +1,7 @@
 //! palimpsest: PDF archaeology.
 
 mod analysis;
+mod constellation;
 mod content;
 mod crypt;
 mod doc;
@@ -90,9 +91,22 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Many documents at once: which are related, by shared IDs, pictures, font sessions, people and passages.
+    Link {
+        /// PDF files, or folders to search for them.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// All the evidence for each link.
+        #[arg(long)]
+        all: bool,
+    },
     /// Open the window (also what running palimpsest with no arguments does).
     Gui {
-        file: Option<PathBuf>,
+        /// A PDF; or several, or a folder, for the constellation.
+        files: Vec<PathBuf>,
     },
     /// Replace this program with the latest release.
     Update {
@@ -232,6 +246,81 @@ fn load(path: &Path) -> Result<Pdf> {
     Ok(Pdf::parse_with_password(data, PASSWORD.get().map(|p| p.as_bytes()).unwrap_or(b"")))
 }
 
+
+fn run_link(args: &[PathBuf], json: bool, all: bool, ui: &Ui) -> Result<()> {
+    ui.banner("constellation");
+    let files = constellation::gather(args);
+    if files.is_empty() {
+        bail!("no PDFs found in {}", args.iter().map(|a| a.display().to_string()).collect::<Vec<_>>().join(", "));
+    }
+    let mut prints = Vec::new();
+    let mut links = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        ui.step(i + 1, files.len(), "reading", &f.display().to_string());
+        prints.push(constellation::read(f));
+        links.extend(constellation::links_to(&prints, i));
+    }
+    let groups = constellation::clusters(prints.len(), &links);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"documents": prints, "links": links, "clusters": groups}))?);
+        return Ok(());
+    }
+    let joined: Vec<&Vec<usize>> = groups.iter().filter(|g| g.len() > 1).collect();
+    println!();
+    let head = vec![
+        format!("{} documents  ·  {}  ·  {}", prints.len(), plural(links.len(), "link", "links"), plural(joined.len(), "group of related documents", "groups of related documents")),
+    ];
+    ui.boxed("1;95", "CONSTELLATION  ·  WHICH DOCUMENTS ARE RELATED", &head);
+    for (gi, g) in joined.iter().enumerate() {
+        ui.section(&format!("GROUP {}  ({} documents)", gi + 1, g.len()));
+        for &i in g.iter() {
+            let p = &prints[i];
+            let mut found = Vec::new();
+            if p.recovered > 0 {
+                found.push(ui.c("1;93", &format!("{} recovered", p.recovered)));
+            }
+            if p.hidden > 0 {
+                found.push(ui.c("96", &format!("{} hidden", p.hidden)));
+            }
+            if p.measured > 0 {
+                found.push(ui.c("95", &format!("{} measured", p.measured)));
+            }
+            let t = p.title.trim_matches(['\'', '"', ' ']);
+            let title = if t.is_empty() || t.eq_ignore_ascii_case("untitled") { String::new() } else { format!("  “{}”", clip(t, 50)) };
+            println!("   {}  {}{}  {}", ui.c("1", &format!("[{}]", i + 1)), p.name, ui.c("2", &title), found.join("  "));
+        }
+        // One line per pair: everything they share, strongest first, with the evidence for it.
+        let mut pairs: std::collections::BTreeMap<(usize, usize), Vec<&constellation::Link>> = std::collections::BTreeMap::new();
+        for l in links.iter().filter(|l| g.contains(&l.a)) {
+            pairs.entry((l.a, l.b)).or_default().push(l);
+        }
+        for ((a, b), mut ls) in pairs {
+            ls.sort_by_key(|l| l.kind);
+            let col = if ls[0].kind <= constellation::LinkKind::SameFile { "1;95" } else if ls[0].kind <= constellation::LinkKind::FontSession { "95" } else { "36" };
+            let kinds: Vec<&str> = ls.iter().map(|l| l.kind.label()).collect();
+            println!("     {} {} {}  {}", ui.c("1", &format!("[{}]", a + 1)), ui.c(col, "══"), ui.c("1", &format!("[{}]", b + 1)), ui.c(col, &kinds.join("  ·  ")));
+            for l in ls.iter().take(if all { 6 } else { 2 }) {
+                println!("            {}", ui.c("2", &clip(&l.detail, 110)));
+            }
+        }
+    }
+    let alone: Vec<&constellation::Print> = groups.iter().filter(|g| g.len() == 1).map(|g| &prints[g[0]]).collect();
+    if !alone.is_empty() {
+        ui.section(&format!("UNRELATED  ({})", alone.len()));
+        for p in alone {
+            let why = p.failed.as_ref().map(|f| format!("  ({f})")).unwrap_or_default();
+            println!("   {}{}", p.name, ui.c("2", &why));
+        }
+    }
+    let people: Vec<&constellation::Link> = links.iter().filter(|l| l.kind == constellation::LinkKind::Person).collect();
+    if !people.is_empty() {
+        println!();
+        println!("   {}", ui.c("2", "the same people appear in documents that share nothing else: listed above as links but not used to group"));
+    }
+    println!();
+    println!("   {}", ui.c("2", "open them as a star map: palimpsest gui, then \"Open a folder…\""));
+    Ok(())
+}
 
 /// `--guess` values: files of names, one per line, or comma-separated names.
 fn guesses(args: &[String]) -> Vec<String> {
@@ -728,7 +817,7 @@ fn run_update(check_only: bool) -> Result<()> {
 fn main() {
     // `palimpsest FILE` is short for `palimpsest dig FILE`.
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let commands = ["dig", "text", "diff", "revisions", "show", "update", "help", "gui"];
+    let commands = ["dig", "text", "diff", "revisions", "show", "update", "help", "gui", "link"];
     if args.len() == 1 {
         args.push("gui".into());
     }
@@ -750,7 +839,7 @@ fn main() {
     }
     let cli = Cli::parse_from(args);
     let _ = PASSWORD.set(cli.password.clone());
-    let json = matches!(&cli.cmd, Cmd::Dig { json: true, .. });
+    let json = matches!(&cli.cmd, Cmd::Dig { json: true, .. } | Cmd::Link { json: true, .. });
     let ui = Ui { color: !cli.plain && std::io::stdout().is_terminal(), quiet: json };
     let r = match &cli.cmd {
         Cmd::Dig { file, extract, json, all, guess } => run_dig(file, extract.as_deref(), *json, *all, &guesses(guess), &ui),
@@ -759,7 +848,8 @@ fn main() {
         Cmd::Revisions { file, out } => run_revisions(file, out),
         Cmd::Show { file, object, rev, out } => run_show(file, *object, *rev, out.as_deref()),
         Cmd::Update { check } => run_update(*check),
-        Cmd::Gui { file } => gui::run(file.clone()),
+        Cmd::Gui { files } => gui::run(files.clone()),
+        Cmd::Link { files, json, all } => run_link(files, *json, *all, &ui),
     };
     if let Err(e) = r {
         eprintln!("palimpsest: {e:#}");

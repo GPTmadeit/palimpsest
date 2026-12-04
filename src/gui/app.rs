@@ -10,22 +10,22 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 // ── Palette ─────────────────────────────────────────────────────────────────────────────────
-const BG: Color32 = Color32::from_rgb(14, 15, 19);
-const PANEL: Color32 = Color32::from_rgb(22, 24, 30);
-const CARD: Color32 = Color32::from_rgb(30, 33, 41);
-const CARD_HI: Color32 = Color32::from_rgb(40, 44, 55);
-const INK: Color32 = Color32::from_rgb(226, 222, 212);
-const DIM: Color32 = Color32::from_rgb(132, 136, 148);
-const FAINT: Color32 = Color32::from_rgb(70, 74, 86);
-const AMBER: Color32 = Color32::from_rgb(255, 176, 46);
-const CYAN: Color32 = Color32::from_rgb(64, 214, 230);
-const RED: Color32 = Color32::from_rgb(255, 92, 92);
-const GREEN: Color32 = Color32::from_rgb(98, 214, 132);
-const VIOLET: Color32 = Color32::from_rgb(170, 128, 255);
+pub(super) const BG: Color32 = Color32::from_rgb(14, 15, 19);
+pub(super) const PANEL: Color32 = Color32::from_rgb(22, 24, 30);
+pub(super) const CARD: Color32 = Color32::from_rgb(30, 33, 41);
+pub(super) const CARD_HI: Color32 = Color32::from_rgb(40, 44, 55);
+pub(super) const INK: Color32 = Color32::from_rgb(226, 222, 212);
+pub(super) const DIM: Color32 = Color32::from_rgb(132, 136, 148);
+pub(super) const FAINT: Color32 = Color32::from_rgb(70, 74, 86);
+pub(super) const AMBER: Color32 = Color32::from_rgb(255, 176, 46);
+pub(super) const CYAN: Color32 = Color32::from_rgb(64, 214, 230);
+pub(super) const RED: Color32 = Color32::from_rgb(255, 92, 92);
+pub(super) const GREEN: Color32 = Color32::from_rgb(98, 214, 132);
+pub(super) const VIOLET: Color32 = Color32::from_rgb(170, 128, 255);
 const PAPER: Color32 = Color32::from_rgb(246, 243, 234);
 const FILM: Color32 = Color32::from_rgb(16, 26, 38);
 
-fn ease_out(t: f32) -> f32 {
+pub(super) fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
@@ -33,11 +33,11 @@ fn ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
 }
-fn fade(c: Color32, a: f32) -> Color32 {
+pub(super) fn fade(c: Color32, a: f32) -> Color32 {
     let a = a.clamp(0.0, 1.0);
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a) as u8)
 }
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
@@ -69,6 +69,7 @@ enum Screen {
     Loading { name: String, stage: String, frac: f32, shown: f32, t0: f64 },
     Ready,
     Failed(String),
+    Galaxy,
 }
 
 /// What to show once a page arrives: a rectangle to fly to, or words to find.
@@ -113,10 +114,12 @@ pub struct App {
     suspect_fits: Vec<Vec<crate::oracle::Fit>>,
     /// Per measured redaction: when its reel last started spinning, and which fit it lands on.
     reels: HashMap<usize, (f64, usize)>,
+    /// Many documents as a star map, kept while one of them is open.
+    galaxy: Option<super::galaxy::Galaxy>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         let ctx = &cc.egui_ctx;
         let mut v = egui::Visuals::dark();
         v.panel_fill = PANEL;
@@ -167,8 +170,11 @@ impl App {
             suspects_seen: String::new(),
             suspect_fits: Vec::new(),
             reels: HashMap::new(),
+            galaxy: None,
         };
-        if let Some(f) = file {
+        if files.len() > 1 || files.first().is_some_and(|f| f.is_dir()) {
+            app.constellation(ctx, &files);
+        } else if let Some(f) = files.into_iter().next() {
             match std::fs::read(&f) {
                 Ok(d) => app.open(ctx, f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), d),
                 Err(e) => app.screen = Screen::Failed(format!("couldn't read {}: {e}", f.display())),
@@ -199,6 +205,18 @@ impl App {
         self.suspects_seen.clear();
         self.suspect_fits.clear();
         self.reels.clear();
+    }
+
+    /// Read many documents and show how they are related.
+    fn constellation(&mut self, ctx: &egui::Context, args: &[PathBuf]) {
+        let files = crate::constellation::gather(args);
+        if files.is_empty() {
+            self.screen = Screen::Failed("no PDFs found there".into());
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        self.galaxy = Some(super::galaxy::Galaxy::spawn(files, ctx.clone(), now));
+        self.screen = Screen::Galaxy;
     }
 
     /// Re-run the typed suspects against every measured redaction when the list changes.
@@ -309,7 +327,10 @@ impl eframe::App for App {
         self.poll(&ctx);
         // Files dropped on the window.
         let dropped: Vec<egui::DroppedFileHandle> = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(f) = dropped.into_iter().next() {
+        let paths: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_path_buf()).collect();
+        if dropped.len() > 1 || paths.first().is_some_and(|p| p.is_dir()) {
+            self.constellation(&ctx, &paths);
+        } else if let Some(f) = dropped.into_iter().next() {
             let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "dropped.pdf".into());
             match f.bytes() {
                 Ok(d) => self.open(&ctx, name, d),
@@ -326,6 +347,20 @@ impl eframe::App for App {
                 self.failed(ui, &e)
             }
             Screen::Ready => self.ready(ui),
+            Screen::Galaxy => {
+                let action = self.galaxy.as_mut().and_then(|g| g.ui(ui));
+                match action {
+                    Some(super::galaxy::Action::Home) => {
+                        self.screen = Screen::Home;
+                        self.started = ctx.input(|i| i.time);
+                    }
+                    Some(super::galaxy::Action::Open(path)) => match std::fs::read(&path) {
+                        Ok(d) => self.open(&ctx, path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), d),
+                        Err(e) => self.toast = Some((format!("couldn't read {}: {e}", path.display()), ctx.input(|i| i.time), false)),
+                    },
+                    None => {}
+                }
+            }
         }
         self.draw_toast(ui);
     }
@@ -385,7 +420,16 @@ impl App {
         if dr.clicked() {
             self.open(&ctx, "sample: internal review.pdf".into(), include_bytes!("../../tests/fixtures/incremental.pdf").to_vec());
         }
-        let pw = Rect::from_center_size(pos2(zone.center().x, below + 46.0), vec2(240.0, 26.0));
+        let many = Rect::from_center_size(pos2(zone.center().x, below + 42.0), vec2(300.0, 34.0));
+        let mr = ui.interact(many, ui.scope_id().with("many"), Sense::click());
+        let mh = ctx.animate_bool_with_time(ui.scope_id().with("manyh"), mr.hovered(), 0.15);
+        p.rect_filled(many, 17, fade(mix(CARD, CARD_HI, mh), zk));
+        p.text(many.center(), Align2::CENTER_CENTER, "✦  a folder of PDFs: see how they're related", FontId::proportional(14.0), fade(mix(DIM, VIOLET, mh), zk));
+        if mr.clicked()
+            && let Some(dir) = rfd::FileDialog::new().set_title("A folder of PDFs").pick_folder() {
+                self.constellation(&ctx, &[dir]);
+            }
+        let pw = Rect::from_center_size(pos2(zone.center().x, below + 88.0), vec2(240.0, 26.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(pw), |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.password).hint_text("password (only if the file needs one)").password(true).desired_width(240.0));
         });
@@ -571,6 +615,9 @@ impl App {
                 if ui.button("‹ Home").clicked() {
                     self.screen = Screen::Home;
                     self.started = now;
+                }
+                if self.galaxy.is_some() && ui.button(egui::RichText::new("‹ Constellation").color(VIOLET)).clicked() {
+                    self.screen = Screen::Galaxy;
                 }
             });
         });
@@ -1966,7 +2013,7 @@ fn banner(p: &egui::Painter, r: Rect, text: &str, col: Color32) {
     p.galley(b.min + vec2(14.0, 6.0), galley, col);
 }
 
-fn human(n: usize) -> String {
+pub(super) fn human(n: usize) -> String {
     match n {
         n if n < 1024 => format!("{n} B"),
         n if n < 1024 * 1024 => format!("{:.1} KB", n as f64 / 1024.0),
@@ -1979,7 +2026,7 @@ fn tidy(s: &str) -> String {
     s.replace('→', "›").replace('←', "‹")
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(super) fn clip(s: &str, n: usize) -> String {
     let s: String = tidy(s).split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= n { s } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) }
 }

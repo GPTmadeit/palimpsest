@@ -206,6 +206,14 @@ gap = pymupdf.Font(fontfile="/usr/share/fonts/liberation/LiberationSans-Regular.
 d.update_stream(xref, re.sub(rb">-[0-9.]+<", b">-%.3f<" % gap, d.xref_stream(xref), count=1))
 d.save(path("sealed.pdf"), garbage=4, deflate=True)
 
+# 7. A page lifted out of sealed.pdf into a new document: new file ID, new metadata, but the
+# font subset keeps its random tag, which ties the two together.
+src = pymupdf.open(path("sealed.pdf"))
+ex = pymupdf.open()
+ex.insert_pdf(src)
+ex.set_metadata({"title": "Forwarded excerpt", "producer": "another tool"})
+ex.save(path("excerpt.pdf"), garbage=4, deflate=True)
+
 print("fixtures in", OUT)
 for f in sorted(os.listdir(OUT)):
     print(f"  {f:20} {os.path.getsize(path(f)):7} bytes")
