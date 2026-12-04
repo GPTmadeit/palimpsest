@@ -2,7 +2,7 @@
 """Build the test PDFs in tests/fixtures.
 
 Each one reproduces a way real documents leak what their authors meant to remove. Every secret
-is fictional. Needs: pymupdf reportlab pikepdf pillow, plus the qpdf command.
+is fictional. Needs: pymupdf reportlab pikepdf pillow fonttools, the qpdf command, and Liberation Sans.
 
     python tools/make_fixtures.py tests/fixtures
 """
@@ -178,6 +178,33 @@ with open(path("orphan.pdf"), "wb") as f:
 # 5. Same incremental file through qpdf: object streams + xref streams, and linearized.
 subprocess.run(["qpdf", "--object-streams=generate", path("blackbox.pdf"), path("objstm.pdf")], check=True)
 subprocess.run(["qpdf", "--linearize", path("blackbox.pdf"), path("linearized.pdf")], check=True)
+
+# 6. A redaction applied properly (the text is gone), in a subset TrueType font, as word
+# processors embed them. The gap and the font's leftover letters still give the name away.
+# Needs fonttools for PyMuPDF's subsetting.
+d = pymupdf.open()
+pg = d.new_page(width=612, height=792)
+pg.insert_font(fontname="body", fontfile="/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
+y = 72
+for line in ["Memorandum: personnel review",
+             "The source for the article was Kwame Osei, who worked nights.",
+             "He was interviewed by the deputy director on 12 March.",
+             "The deputy director asked that the file be closed."]:
+    pg.insert_text((72, y), line, fontname="body", fontsize=11)
+    y += 16
+d.set_metadata({"title": "Personnel review", "producer": "fixture"})
+d.subset_fonts()
+d = pymupdf.open("pdf", d.tobytes(garbage=4, deflate=True))
+for r in d[0].search_for("Kwame Osei"):
+    d[0].add_redact_annot(r, fill=(0, 0, 0))
+d[0].apply_redactions()
+# PyMuPDF closes the hole short by the first removed letter's width. Acrobat, the usual tool,
+# keeps everything after the redaction exactly where it was: do the same.
+import re
+xref = d[0].get_contents()[0]
+gap = pymupdf.Font(fontfile="/usr/share/fonts/liberation/LiberationSans-Regular.ttf").text_length("Kwame Osei", 1) * 1000
+d.update_stream(xref, re.sub(rb">-[0-9.]+<", b">-%.3f<" % gap, d.xref_stream(xref), count=1))
+d.save(path("sealed.pdf"), garbage=4, deflate=True)
 
 print("fixtures in", OUT)
 for f in sorted(os.listdir(OUT)):

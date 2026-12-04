@@ -109,6 +109,13 @@ pub struct Run {
     pub off_layer: Option<String>,
     /// The part of the page the clipping path allowed, if any.
     pub clip: Option<Rect>,
+    /// Index into `Page::fonts`.
+    pub font_ix: Option<usize>,
+    /// Width on the page, in points, of a glyph whose advance is one em.
+    pub em: f64,
+    /// Character and word spacing, in points on the page.
+    pub tc: f64,
+    pub tw: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +146,8 @@ pub struct Page {
     pub paints: Vec<Paint>,
     pub fonts_used: HashSet<String>,
     pub images: Vec<(Option<u32>, Rect)>,
+    /// The fonts the runs used.
+    pub fonts: Vec<Rc<Font>>,
 }
 
 #[derive(Clone)]
@@ -495,7 +504,16 @@ impl<'a> Interp<'a> {
         // Height on the page of a 1-unit glyph box.
         let trm0 = mul(&mul(&[gs.size * gs.th, 0.0, 0.0, gs.size, 0.0, gs.rise], tm), &gs.ctm);
         let height = (trm0[2] * trm0[2] + trm0[3] * trm0[3]).sqrt();
-        self.page.runs.push(Run { seq: self.seq, font: gs.font_name.clone(), size: height, fill: gs.fill, mode: gs.mode, alpha: gs.alpha, off_layer, clip: gs.clip });
+        let em = (trm0[0] * trm0[0] + trm0[1] * trm0[1]).sqrt();
+        let per = if gs.size.abs() > 1e-9 { em / gs.size.abs() } else { 0.0 };
+        let font_ix = gs.font.as_ref().map(|f| match self.page.fonts.iter().position(|x| Rc::ptr_eq(x, f)) {
+            Some(i) => i,
+            None => {
+                self.page.fonts.push(f.clone());
+                self.page.fonts.len() - 1
+            }
+        });
+        self.page.runs.push(Run { seq: self.seq, font: gs.font_name.clone(), size: height, fill: gs.fill, mode: gs.mode, alpha: gs.alpha, off_layer, clip: gs.clip, font_ix, em, tc: gs.tc * per, tw: gs.tw * per });
         self.page.fonts_used.insert(gs.font_name.clone());
         let (asc, desc) = match font.type3 {
             Some(_) => (1.0, 0.0),

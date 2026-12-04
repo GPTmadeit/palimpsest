@@ -8,6 +8,7 @@ palimpsest reads a PDF at the level of its bytes and digs all of that out:
 
 - **Earlier versions.** Each incremental save adds a layer. palimpsest rebuilds every earlier version as a complete PDF and diffs them word by word, so you can see exactly what was taken out and when.
 - **Failed redactions.** It recovers text under black boxes, under black images and under box annotations. It also finds text blacked out with a highlighter (black on black) and redaction marks that were added but never applied.
+- **Redactions that were applied properly, measured.** The text is gone, but the hole isn't. palimpsest measures each one against the font, to a hundredth of a point, and checks which names fit. It also finds **ghost letters**: letters an embedded font still carries even though no text in the document draws them. Those are usually the letters of whatever was removed.
 - **Text hidden in plain sight:** white on white, invisible render mode, under 1 pt, off the page, clipped away, fully transparent, or in a switched-off layer.
 - **Leftovers.** Objects nothing in the document uses any more: replaced page content, removed pages and images, old annotations and old metadata. It reads the text out of them.
 - **Traces:**
@@ -40,6 +41,24 @@ Run `palimpsest` with no arguments, or `palimpsest gui file.pdf`, and drop a PDF
   - a Timeline of every dated event.
 - **Export everything** writes the same folder as `--extract`.
 - **Controls:** drag to pan, scroll to zoom, double-click or `F` to fit. `←`/`→` change page and `[`/`]` change version. Click the page number to type one.
+
+### The Oracle: measuring redactions that worked
+
+![A properly applied redaction measured against its font: the typed suspect fits to 0.04 pt and uses both ghost letters](docs/screenshots/oracle.png)
+
+A redaction tool that does its job deletes the text. Two things usually survive it:
+
+- **The hole's width.** The words either side keep their positions, so the gap between them is exactly as wide as the removed text in that font. Every letter has its own width, so only some names fit.
+- **The letters.** Fonts are usually embedded as subsets: only the letters the document used when it was written. Redaction tools rarely cut the font down again, so letters that only the removed text used are still inside it. These are the **ghost letters**.
+
+In x-ray, a measured redaction shows its width on calipers above the hole. A reel of names spins inside it and lands on what fits. The Oracle tab shows each font's letters with the ghosts glowing. Type the names you suspect and every hole re-ranks them as you type. When a font holds only one redaction, the hole must contain all of that font's ghost letters, which narrows thousands of names to a handful.
+
+palimpsest only names candidates when the measurement can tell them apart:
+- **Gaps measured between words** are exact, and are searched against the document's own names and about 68,000 common names.
+- **Boxes with no word on both sides** are only roughly the text's size. They are checked only against your own list and text recovered from earlier versions.
+- **When too many names fit**, it says how many and names none, so it never puts a random person's name next to a real redaction.
+
+![Text recovered from an earlier version fits the hole left in the final one to 0.00 pt](docs/screenshots/oracle-recovered.png)
 
 | Text placed off the page, white, invisible and microscopic | A deletion between versions | Old labels under new boxes (Mueller report) |
 |---|---|---|
@@ -96,6 +115,8 @@ palimpsest file.pdf                      # the full report in the terminal (same
 palimpsest file.pdf --extract out/       # also save every version, recovered text, leftovers, attachments
 palimpsest file.pdf --json               # machine-readable report
 palimpsest file.pdf --all                # every detail, not just the highlights
+palimpsest file.pdf --guess names.txt    # test suspects against each redaction (a file, one per line)
+palimpsest file.pdf -g "Ann Lee,Bo Park" # ...or names separated by commas
 
 palimpsest revisions file.pdf out/       # each earlier version as its own PDF: rev-1.pdf, rev-2.pdf, ...
 palimpsest diff file.pdf                 # what changed from the first version to the last, word by word
@@ -128,7 +149,8 @@ palimpsest --password secret locked.pdf  # files that need a password to open
 
    Redaction labels such as "Harm to Ongoing Matter" or "(b)(6)" that sit under newer boxes are reported as labels, not as content.
 4. **What was removed.** Consecutive versions are compared line by line, then word by word, by longest common subsequence. Text that disappears and never comes back is "removed". Objects that no version's document refers to any more are read for text, images and metadata.
-5. **Traces.** It reads the document info and XMP (including `xmpMM:History`, document IDs and derived-from). It also collects annotations and form fields, attachment and script name trees, signature byte ranges, page thumbnails and `PieceInfo`. It parses the EXIF blocks of JPEG photos for camera, time and GPS. Every dated event goes on one timeline.
+5. **Measuring what was removed properly.** A redaction is a dark box with no text under it, sitting on a line of text. When there are words on both sides in the same font, the hole's width is the gap between them. Otherwise it is the box's width, which is only approximate. Candidate widths come from the font's own width table, plus the character and word spacing in force. On justified lines, the spaces are widened by the median stretch measured from that line's visible word gaps. Ghost letters come from the embedded font program itself. For TrueType, that is the glyphs that have outlines, mapped through the font's cmap as a PDF reader would. For Type 1, it is the declared `/CharSet`. Any character that some text in the document draws is subtracted. Fonts that carry all of printable ASCII were never cut down, and are skipped.
+6. **Traces.** It reads the document info and XMP (including `xmpMM:History`, document IDs and derived-from). It also collects annotations and form fields, attachment and script name trees, signature byte ranges, page thumbnails and `PieceInfo`. It parses the EXIF blocks of JPEG photos for camera, time and GPS. Every dated event goes on one timeline.
 
 ## What has been tested
 
@@ -140,9 +162,10 @@ palimpsest --password secret locked.pdf  # files that need a password to open
   - a redaction mark that was never applied;
   - comments, attachments, XMP history, and a photo with GPS in its EXIF;
   - content replaced with the old object left behind;
+  - a redaction applied properly with PyMuPDF over a word-processor-style font subset, where the following text is kept in place as Acrobat does (PyMuPDF itself shifts it by one letter's width);
   - the same files as object streams, linearized, and encrypted (RC4 40/128-bit and AES-128/256, through qpdf), plus a password-locked file.
 
-  There are 35 unit tests.
+  There are 40 unit tests.
 - **A real LibreOffice document.** A Writer file with names blacked out using a black character background, plus a black rectangle shape over a sentence, exported to PDF. palimpsest recovered all three passages, to the letter.
 - **Real public PDFs:**
   - IRS forms (Designer, with XFA and incremental saves);
@@ -154,11 +177,15 @@ palimpsest --password secret locked.pdf  # files that need a password to open
 
   None crashed. Text extraction recovers 92–100% of the words `pdftotext` finds.
 
+  Measured redactions and ghost letters stay quiet on documents that were never redacted. On the Mueller report, palimpsest measures its properly applied redactions. It also finds that the italic font on the redacted appendix pages still carries 6, B, I, K, L, M, R, T, Y, k and w, which nothing on those pages draws; fontTools confirmed this independently. In a 2018 public court exhibit, the font behind a redacted e-mail address and mobile number still carries @, + and all ten digits. palimpsest names no candidates for either: too many fit.
+
   The checks stay quiet on ordinary files. In the Mueller report they found only old redaction labels ("Investigative Technique", "Grand Jury") under newer "Harm to Ongoing Matter" boxes, and say exactly that: the redacted content itself was removed properly. Each false alarm found during this testing was fixed and is covered by a test or rule: frame borders, form fields, figure clipping, and labels.
 
 palimpsest has **not** been run on a document known to leak in the wild. The best-known case, the January 2019 Manafort filing, was not downloadable from here. Running it on such documents is the obvious next test, and reports are welcome.
 
 ## Limits
+
+- **A width is evidence, not an answer.** Many names can share a width. palimpsest says how many fit, and puts names next to a redaction only when few do, or when they come from your list or from recovered text. Ghost letters can also come from text removed elsewhere in the document, or from pages that were cut out of a longer original.
 
 - **It finds what is in the file, not what was in someone's head.** Properly redacted, flattened or re-saved PDFs ("Save As", "Print to PDF", "Sanitize") contain nothing to recover, and palimpsest will say so.
 - **Scanned pages are pictures.** A black bar burned into a scanned image can't be undone. palimpsest doesn't do OCR.
@@ -173,6 +200,7 @@ Use it on documents you are entitled to examine. Recovered text can be personal 
 
 - Real test documents: US Internal Revenue Service forms, the US Department of Justice's 2020 release of the Special Counsel's report, US Courts form AO 240, and *Attention Is All You Need* (Vaswani et al., arXiv:1706.03762). All were used for testing only and none are distributed here.
 - Test fixtures were generated with [ReportLab](https://www.reportlab.com/), [PyMuPDF](https://pymupdf.readthedocs.io/), [pikepdf](https://pikepdf.readthedocs.io/), [qpdf](https://qpdf.sourceforge.io/) and [LibreOffice](https://www.libreoffice.org/).
+- The width attack follows Bland, Iyer and Levchenko, *Story Beyond the Eye: Glyph Positions Break PDF Text Redaction* (PETS 2023), in its simplest form. The common-name lists are compiled from public census name frequencies.
 - Rust crates: [egui/eframe](https://github.com/emilk/egui) (the app), image, rfd, flate2, weezl, aes, md-5, sha2, chrono, clap, serde, ureq, self-replace.
 
 MIT licensed.

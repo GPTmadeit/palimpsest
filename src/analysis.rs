@@ -38,6 +38,8 @@ pub struct Report {
     pub revisions: Vec<revisions::RevInfo>,
     pub leftovers: Vec<orphans::Orphan>,
     pub traces: meta::Traces,
+    /// Applied redactions measured against the font, and letters the fonts still carry.
+    pub oracle: crate::oracle::Oracle,
 }
 
 pub fn when_of(info: &std::collections::BTreeMap<String, String>) -> String {
@@ -62,8 +64,13 @@ pub fn analyse(pdf: &Pdf, path: &Path) -> Report {
 
 /// `progress(stage, share done 0..1)`.
 pub fn analyse_with(pdf: &Pdf, path: &Path, progress: &dyn Fn(&str, f32)) -> Report {
+    analyse_guessing(pdf, path, &[], progress)
+}
+
+/// `guesses`: names the user suspects, tried first against each applied redaction.
+pub fn analyse_guessing(pdf: &Pdf, path: &Path, guesses: &[String], progress: &dyn Fn(&str, f32)) -> Report {
     let nrev = pdf.revs.len().max(1);
-    let scanned = revisions::scan_with(pdf, &|r, f| progress("reading pages", (r as f32 + f) / nrev as f32 * 0.8));
+    let mut scanned = revisions::scan_with(pdf, &|r, f| progress("reading pages", (r as f32 + f) / nrev as f32 * 0.8));
     progress("looking for leftovers", 0.85);
     let last = pdf.last();
     let final_text: std::collections::HashSet<String> = scanned.text[last].iter().flatten().cloned().collect();
@@ -97,6 +104,10 @@ pub fn analyse_with(pdf: &Pdf, path: &Path, progress: &dyn Fn(&str, f32)) -> Rep
             }
         }
     }
+    progress("measuring redactions", 0.9);
+    let facts = std::mem::take(&mut scanned.facts);
+    let known: Vec<(String, String)> = recovered.iter().map(|r| (r.text.clone(), format!("recovered: {}", r.how))).collect();
+    let oracle = crate::oracle::finish(facts, &scanned.text, guesses, &known);
     progress("collecting traces", 0.93);
     let mut sha = Sha256::new();
     sha.update(&pdf.data);
@@ -114,6 +125,7 @@ pub fn analyse_with(pdf: &Pdf, path: &Path, progress: &dyn Fn(&str, f32)) -> Rep
         revisions: scanned.revs,
         leftovers,
         traces: meta::traces(pdf),
+        oracle,
     }
 }
 

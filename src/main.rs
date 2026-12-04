@@ -10,13 +10,15 @@ mod hidden;
 mod layout;
 mod meta;
 mod obj;
+mod oracle;
 mod orphans;
 mod png;
 mod revisions;
+mod sfnt;
 mod text;
 mod update;
 
-use analysis::{analyse, when_of, write_extract};
+use analysis::{when_of, write_extract};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use doc::Pdf;
@@ -51,6 +53,9 @@ enum Cmd {
         /// Show every detail, not just the highlights (all leftovers, all fonts, full timeline).
         #[arg(long)]
         all: bool,
+        /// Names you suspect are under the redactions: a file with one per line, or names separated by commas. Repeatable.
+        #[arg(long, short)]
+        guess: Vec<String>,
     },
     /// All text in one revision (default: the latest), including text no reader can see.
     Text {
@@ -228,7 +233,19 @@ fn load(path: &Path) -> Result<Pdf> {
 }
 
 
-fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) -> Result<()> {
+/// `--guess` values: files of names, one per line, or comma-separated names.
+fn guesses(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in args {
+        match std::fs::read_to_string(a) {
+            Ok(t) if Path::new(a).is_file() => out.extend(t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with('#'))),
+            _ => out.extend(a.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty())),
+        }
+    }
+    out
+}
+
+fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, guess: &[String], ui: &Ui) -> Result<()> {
     ui.banner("PDF archaeology");
     let pdf = load(file)?;
     if pdf.locked() {
@@ -247,7 +264,7 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) 
         }
         return Ok(());
     }
-    let rep = analyse(&pdf, file);
+    let rep = analysis::analyse_guessing(&pdf, file, guess, &|_, _| {});
     if let Some(dir) = extract {
         write_extract(&pdf, &rep, dir)?;
     }
@@ -271,6 +288,11 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) 
     ui.step(3, 5, "pages", &format!("{} in the current version{}", plural(pages_final, "page", "pages"), if rep.ocr_pages.is_empty() { String::new() } else { format!(" ({} scanned with a text layer)", rep.ocr_pages.len()) }));
     let n_hidden = rep.hidden.len();
     ui.step(4, 5, "text", &format!("{} recovered  ·  {} hidden in plain sight  ·  {}", plural(rep.recovered.len(), "passage", "passages"), n_hidden, plural(rep.leftovers.len(), "leftover object", "leftover objects")));
+    let o = &rep.oracle;
+    if !o.slots.is_empty() || !o.ghosts.is_empty() {
+        let letters: usize = o.ghosts.iter().map(|g| g.letters.len()).sum();
+        ui.note(&format!("{} measured against the font  ·  {} still carried by the fonts", plural(o.slots.len(), "applied redaction", "applied redactions"), plural(letters, "ghost letter", "ghost letters")));
+    }
     let t = &rep.traces;
     ui.step(5, 5, "traces", &format!("{} on the timeline  ·  {} comments  ·  {} attachments  ·  {} photos with EXIF", t.timeline.len(), t.notes.len(), t.attachments.len(), t.photos.len()));
     println!();
@@ -279,7 +301,27 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) 
     let mut head = Vec::new();
     let label;
     let code;
-    if rep.recovered.is_empty() && rep.hidden.is_empty() {
+    if rep.recovered.is_empty() && rep.hidden.is_empty() && (!o.slots.is_empty() || !o.ghosts.is_empty()) {
+        label = "REDACTED PROPERLY  ·  BUT THE HOLES CAN BE MEASURED".to_string();
+        code = "1;95";
+        if !o.slots.is_empty() {
+            head.push(format!("{} removed for real; the words around them kept their places.", plural(o.slots.len(), "passage was", "passages were")));
+        }
+        // Only fits that mean something: few enough to choose between, or ones with a reason.
+        let strong = |s: &&oracle::Slot| !s.fits.is_empty() && (s.fits[0].source == "your list" || s.fits[0].source.starts_with("recovered"));
+        for s in o.slots.iter().filter(strong).take(5) {
+            let best: Vec<String> = s.fits.iter().take(3).map(|f| f.text.clone()).collect();
+            head.push(format!("{}{}", ui.c("2", &format!("p{} {:.1} pt, fits: ", s.page, s.width)), ui.c("1;95", &clip(&best.join("  ·  "), 70))));
+        }
+        if !o.slots.iter().any(|s| strong(&s)) {
+            for s in o.slots.iter().take(3) {
+                head.push(ui.c("2", &format!("p{} {:.1} pt of {}: about {}–{} characters", s.page, s.width, s.font, s.letters.0, s.letters.1)));
+            }
+        }
+        for g in o.ghosts.iter().take(3) {
+            head.push(format!("{}{}", ui.c("2", &format!("{} still carries letters nothing draws: ", g.font)), ui.c("1;95", &g.letters.join(" "))));
+        }
+    } else if rep.recovered.is_empty() && rep.hidden.is_empty() {
         label = "NOTHING HIDDEN OR REMOVED FOUND".to_string();
         code = "32";
         head.push(if nrev > 1 { format!("{} earlier versions checked; no text was taken out between them.", nrev - 1) } else { "One version only; no covered, invisible or leftover text.".to_string() });
@@ -333,6 +375,43 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, ui: &Ui) 
         if !all && rep.hidden.len() > 20 {
             println!("   {}", ui.c("2", &format!("… {} more (--all)", rep.hidden.len() - 20)));
         }
+    }
+    if !o.slots.is_empty() {
+        ui.section("MEASURED  (redactions applied properly: the text is gone, its width is not)");
+        for s in o.slots.iter().take(if all { usize::MAX } else { 15 }) {
+            let bar = "▇".repeat(((s.letters.0 + s.letters.1) / 2).clamp(2, 30));
+            let sep = |t: &str, lead: bool| if t.is_empty() { String::new() } else if lead { format!("{t} ") } else if t.starts_with([',', '.', ';', ':', ')']) { t.to_string() } else { format!(" {t}") };
+            println!("   {}  {}{}{}", ui.c("36", &format!("p{:<3}", s.page)), ui.c("2", &sep(&s.before, true)), ui.c("1;95", &bar), ui.c("2", &sep(&s.after, false)));
+            let how = if s.by_gap { "between the words either side" } else { "from the box (approximate)" };
+            println!("         {}", ui.c("2", &format!("{:.2} pt of {} at {:.1} pt, measured {how}  ·  about {}–{} characters", s.width, s.font, s.size, s.letters.0, s.letters.1)));
+            if s.fits.is_empty() {
+                let msg = if s.by_gap { format!("none of {} candidates fit; give your own with --guess", thousands(s.tried)) } else if s.tried == 0 { "a box is too rough to search thousands of names; --guess checks the ones you suspect".to_string() } else { format!("none of your {} guesses fit", s.tried) };
+                println!("         {}", ui.c("2", &msg));
+            }
+            if s.sole {
+                let g: String = s.ghosts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+                println!("         {}", ui.c("2", &format!("the only redaction in this font, so it should contain the font's ghost letters: {g}")));
+            }
+            // Many fits mean nothing: don't put names next to a real redaction on the strength
+            // of a width alone. Your own guesses and recovered text are always shown.
+            let shown: Vec<&oracle::Fit> = s.fits.iter().filter(|f| s.matched <= 25 || f.source == "your list" || f.source.starts_with("recovered")).collect();
+            for (i, f) in shown.iter().take(if all { 12 } else { 5 }).enumerate() {
+                let ghost = if f.ghosts > 0 { format!("  ·  uses {} of the font's ghost letters", f.ghosts) } else { String::new() };
+                println!("         {} {:<34} {}", ui.c("2", if i == 0 { "fits" } else { "    " }), ui.c(if i == 0 { "1;95" } else { "95" }, &clip(&f.text, 34)), ui.c("2", &format!("{:+.2} pt  ·  {}{ghost}", f.width - s.width, f.source)));
+            }
+            if !s.fits.is_empty() {
+                let verdict = if s.matched > 25 { ": too many for the width alone to mean anything; --guess tests the names you suspect" } else { "" };
+                println!("         {}", ui.c("2", &format!("{} of {} candidates fit within the measuring error{verdict}", thousands(s.matched), thousands(s.tried))));
+            }
+        }
+    }
+    if !o.ghosts.is_empty() {
+        ui.section("GHOST LETTERS  (in an embedded font subset, but no text in the document draws them)");
+        for g in &o.ghosts {
+            println!("   {:<28} {}", ui.c("36", &clip(&g.font, 28)), ui.c("1;95", &g.letters.join(" ")));
+        }
+        println!("   {}", ui.c("2", "A subset font keeps only the letters the document used when it was made. Text removed later"));
+        println!("   {}", ui.c("2", "without re-embedding the font leaves its letters behind: the removed words contained these."));
     }
     if !rep.ocr_pages.is_empty() {
         println!();
@@ -674,7 +753,7 @@ fn main() {
     let json = matches!(&cli.cmd, Cmd::Dig { json: true, .. });
     let ui = Ui { color: !cli.plain && std::io::stdout().is_terminal(), quiet: json };
     let r = match &cli.cmd {
-        Cmd::Dig { file, extract, json, all } => run_dig(file, extract.as_deref(), *json, *all, &ui),
+        Cmd::Dig { file, extract, json, all, guess } => run_dig(file, extract.as_deref(), *json, *all, &guesses(guess), &ui),
         Cmd::Text { file, rev } => run_text(file, *rev, &ui),
         Cmd::Diff { file, from, to } => run_diff(file, *from, *to, &ui),
         Cmd::Revisions { file, out } => run_revisions(file, out),

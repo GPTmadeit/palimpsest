@@ -61,6 +61,7 @@ enum Tab {
     Leftovers,
     Traces,
     Timeline,
+    Oracle,
 }
 
 enum Screen {
@@ -105,6 +106,13 @@ pub struct App {
     started: f64,
     pages_per_rev: Vec<usize>,
     xray_was: bool,
+    xray_t0: f64,
+    /// Names typed into the Oracle tab, and what they fit.
+    suspects: String,
+    suspects_seen: String,
+    suspect_fits: Vec<Vec<crate::oracle::Fit>>,
+    /// Per measured redaction: when its reel last started spinning, and which fit it lands on.
+    reels: HashMap<usize, (f64, usize)>,
 }
 
 impl App {
@@ -154,6 +162,11 @@ impl App {
             started: 0.0,
             pages_per_rev: Vec::new(),
             xray_was: false,
+            xray_t0: 0.0,
+            suspects: String::new(),
+            suspects_seen: String::new(),
+            suspect_fits: Vec::new(),
+            reels: HashMap::new(),
         };
         if let Some(f) = file {
             match std::fs::read(&f) {
@@ -183,6 +196,30 @@ impl App {
         self.selected = None;
         self.xray = false;
         self.tab = Tab::Findings;
+        self.suspects_seen.clear();
+        self.suspect_fits.clear();
+        self.reels.clear();
+    }
+
+    /// Re-run the typed suspects against every measured redaction when the list changes.
+    fn refresh_suspects(&mut self, rep: &crate::analysis::Report, now: f64) {
+        if self.suspects == self.suspects_seen && self.suspect_fits.len() == rep.oracle.slots.len() {
+            return;
+        }
+        self.suspects_seen = self.suspects.clone();
+        let pool: Vec<(String, String)> = self.suspects.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| (l.to_string(), "your list".to_string())).collect();
+        self.suspect_fits = rep.oracle.slots.iter().map(|s| crate::oracle::fit(s, &pool, 12).0).collect();
+        for (i, f) in self.suspect_fits.iter().enumerate() {
+            if !f.is_empty() {
+                self.reels.insert(i, (now, 0));
+            }
+        }
+    }
+
+    /// What a measured redaction's reel can land on, best first, and whether it means anything:
+    /// your own names and recovered text always; the general search only when few names fit.
+    fn choices(&self, i: usize, s: &crate::oracle::Slot) -> Vec<crate::oracle::Fit> {
+        reel_choices(self.suspect_fits.get(i).map(|v| v.as_slice()).unwrap_or(&[]), s)
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -449,7 +486,7 @@ impl App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, &loaded, now));
         self.loaded = Some(loaded);
         // Keep animating while anything moves.
-        if now - self.ready_t0 < 3.0 || self.cam_to.is_some() || self.focus.is_some() || self.xray || now - self.rev_changed < 1.0 || !self.pending.is_empty() || self.arrived.values().any(|t| now - t < 1.2) || now - self.tab_t0 < 1.5 {
+        if now - self.ready_t0 < 3.0 || self.reels.values().any(|(t, _)| now - t < 4.0) || self.cam_to.is_some() || self.focus.is_some() || self.xray || now - self.rev_changed < 1.0 || !self.pending.is_empty() || self.arrived.values().any(|t| now - t < 1.2) || now - self.tab_t0 < 1.5 {
             ctx.request_repaint();
         }
     }
@@ -551,10 +588,14 @@ impl App {
         let nver = rep.revisions.len();
         let roll = |n: usize, delay: f32| -> usize { (n as f32 * ease_out((since - delay) / 1.1)).round() as usize };
         egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+            let n_slots = rep.oracle.slots.len();
+            let n_ghost: usize = rep.oracle.ghosts.iter().map(|g| g.letters.len()).sum();
             let (headline, col) = if n_rec > 0 {
                 (format!("{} recovered", roll(n_rec, 0.2)), AMBER)
             } else if n_hid > 0 {
                 (format!("{} hidden", roll(n_hid, 0.2)), CYAN)
+            } else if n_slots > 0 || n_ghost > 0 {
+                (if n_slots > 0 { format!("{} measured", roll(n_slots, 0.2)) } else { format!("{} ghost letters", roll(n_ghost, 0.2)) }, VIOLET)
             } else if n_lab > 0 {
                 ("only old labels under boxes".to_string(), VIOLET)
             } else {
@@ -563,6 +604,8 @@ impl App {
             ui.label(egui::RichText::new(headline).size(30.0).color(col).strong());
             let sub = if n_rec > 0 {
                 "passages someone tried to remove".to_string()
+            } else if n_hid == 0 && (n_slots > 0 || n_ghost > 0) {
+                "redacted properly, but the holes still have a size and the fonts remember letters".to_string()
             } else if n_lab > 0 && n_hid == 0 {
                 "the redactions were relabelled; the content was removed properly".to_string()
             } else if n_hid > 0 {
@@ -576,14 +619,19 @@ impl App {
                 stat(ui, roll(nver, 0.4), "versions", if nver > 1 { AMBER } else { DIM });
                 stat(ui, roll(n_hid, 0.5), "hidden", if n_hid > 0 { CYAN } else { DIM });
                 stat(ui, roll(rep.leftovers.len(), 0.6), "leftovers", if rep.leftovers.is_empty() { DIM } else { VIOLET });
-                stat(ui, roll(rep.traces.timeline.len(), 0.7), "dated events", DIM);
+                if n_slots > 0 || n_ghost > 0 {
+                    stat(ui, roll(n_slots, 0.65), "measured", VIOLET);
+                    stat(ui, roll(n_ghost, 0.7), "ghost letters", VIOLET);
+                } else {
+                    stat(ui, roll(rep.traces.timeline.len(), 0.7), "dated events", DIM);
+                }
             });
             for n in l.notes.iter().take(3) {
                 ui.label(egui::RichText::new(format!("• {n}")).size(12.0).color(DIM));
             }
         });
         // Tabs with a sliding underline.
-        let tabs = [(Tab::Findings, "Findings"), (Tab::Versions, "Versions"), (Tab::Leftovers, "Leftovers"), (Tab::Traces, "Traces"), (Tab::Timeline, "Timeline")];
+        let tabs = [(Tab::Findings, "Findings"), (Tab::Oracle, "Oracle"), (Tab::Versions, "Versions"), (Tab::Leftovers, "Leftovers"), (Tab::Traces, "Traces"), (Tab::Timeline, "Timeline")];
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let w = row.width() / tabs.len() as f32;
         let mut sel_x = 0.0;
@@ -592,7 +640,7 @@ impl App {
             let resp = ui.interact(rr, ui.scope_id().with(("tab", i)), Sense::click());
             let on = self.tab == *t;
             let h = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tabh", i)), resp.hovered() || on, 0.15);
-            ui.painter().text(rr.center(), Align2::CENTER_CENTER, *label, FontId::proportional(14.0), mix(DIM, INK, h));
+            ui.painter().text(rr.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.0), mix(DIM, if *t == Tab::Oracle && !(rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty()) { VIOLET } else { INK }, h));
             if resp.clicked() && !on {
                 self.tab = *t;
                 self.tab_t0 = now;
@@ -602,7 +650,7 @@ impl App {
             }
         }
         let ux = ui.ctx().animate_value_with_time(ui.scope_id().with("tabline"), sel_x, 0.25);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(ux + 10.0, row.bottom() - 3.0), vec2(w - 20.0, 3.0)), 2, AMBER);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(ux + 8.0, row.bottom() - 3.0), vec2(w - 16.0, 3.0)), 2, if self.tab == Tab::Oracle { VIOLET } else { AMBER });
         ui.painter().line_segment([pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, CARD));
         let tab_since = (now - self.tab_t0) as f32;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -612,6 +660,7 @@ impl App {
                 Tab::Leftovers => leftovers(ui, rep, tab_since),
                 Tab::Traces => traces(ui, rep, tab_since),
                 Tab::Timeline => timeline(ui, rep, tab_since),
+                Tab::Oracle => self.oracle_tab(ui, rep, tab_since, now),
             });
         });
     }
@@ -619,7 +668,16 @@ impl App {
     fn findings(&mut self, ui: &mut egui::Ui, rep: &crate::analysis::Report, since: f32, now: f64) {
         let mut idx = 0usize;
         if rep.recovered.is_empty() && rep.hidden.is_empty() {
-            empty_note(ui, "Nothing covered, removed, hidden or left behind was found in this file.");
+            if rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty() {
+                empty_note(ui, "Nothing covered, removed, hidden or left behind was found in this file.");
+            } else {
+                empty_note(ui, "Nothing was left under the redactions: they were applied properly. But each hole keeps the width of what was in it, and the fonts still carry its letters.");
+                ui.add_space(8.0);
+                if ui.button(egui::RichText::new("Measure them in the Oracle tab  ›").color(VIOLET)).clicked() {
+                    self.tab = Tab::Oracle;
+                    self.tab_t0 = now;
+                }
+            }
         }
         let mut clicked: Option<(usize, usize, Option<Target>, usize)> = None;
         if !rep.recovered.is_empty() {
@@ -664,6 +722,70 @@ impl App {
                 self.xray = true;
             }
             self.go(now, rev, page, target);
+        }
+        if since < 3.0 {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn oracle_tab(&mut self, ui: &mut egui::Ui, rep: &crate::analysis::Report, since: f32, now: f64) {
+        let o = &rep.oracle;
+        if o.slots.is_empty() && o.ghosts.is_empty() {
+            empty_note(ui, "No properly applied redaction sits on a line of text here, and no embedded font carries letters that nothing draws.");
+            return;
+        }
+        ui.label(egui::RichText::new("A redaction applied properly removes the text but not its width: the words either side keep their places, and every letter of a font has its own width. And a font embedded as a subset keeps the letters the document used when it was written.").size(12.5).color(DIM));
+        ui.add_space(8.0);
+        section_title(ui, "SUSPECTS", VIOLET);
+        ui.add(egui::TextEdit::multiline(&mut self.suspects).hint_text("names you suspect, one per line").desired_rows(3).desired_width(f32::INFINITY));
+        self.refresh_suspects(rep, now);
+        let tried = self.suspects.lines().filter(|l| !l.trim().is_empty()).count();
+        if tried > 0 {
+            let hits: usize = self.suspect_fits.iter().map(|f| f.len()).sum();
+            ui.label(egui::RichText::new(format!("{tried} tried  ·  {hits} fit a hole")).size(11.5).color(if hits > 0 { VIOLET } else { DIM }));
+        }
+        let mut idx = 0usize;
+        if !o.ghosts.is_empty() {
+            ui.add_space(10.0);
+            section_title(ui, "GHOST LETTERS", VIOLET);
+            for g in &o.ghosts {
+                let k = ease_out((since - idx as f32 * 0.06) / 0.5);
+                idx += 1;
+                ghost_card(ui, g, k, now);
+            }
+        }
+        if !o.slots.is_empty() {
+            ui.add_space(10.0);
+            section_title(ui, "MEASURED REDACTIONS", VIOLET);
+        }
+        let last = rep.revisions.len().saturating_sub(1);
+        let mut go = None;
+        for (i, s) in o.slots.iter().enumerate() {
+            let k = ease_out((since - idx as f32 * 0.045) / 0.45);
+            idx += 1;
+            let choices = self.choices(i, s);
+            let how = if s.by_gap { "exact" } else { "from the box" };
+            let title = format!("page {}  ·  {:.2} pt ({how})  ·  about {}–{} letters", s.page, s.width, s.letters.0, s.letters.1);
+            let blocks = "_".repeat(((s.letters.0 + s.letters.1) / 2).clamp(2, 18));
+            let context = format!("{} ⟦{blocks}⟧ {}", s.before, s.after);
+            let detail = if !choices.is_empty() {
+                let f = &choices[0];
+                format!("fits: {}  ({:+.2} pt, {})", f.text, f.width - s.width, f.source)
+            } else if s.matched > 0 {
+                format!("{} of {} names fit: the width alone can't choose", s.matched, s.tried)
+            } else if s.by_gap {
+                format!("{} font  ·  type suspects above to test them", s.font)
+            } else {
+                "a box is only roughly the text's size: type suspects above".to_string()
+            };
+            if card(ui, k, false, VIOLET, &title, &context, &detail).clicked() {
+                go = Some((i, s.page - 1, s.rect));
+            }
+        }
+        if let Some((i, page, rc)) = go {
+            self.xray = true;
+            self.go(now, last, page, Some(Target::Rect(rc)));
+            self.reels.insert(i, (now + 0.6, self.reels.get(&i).map(|r| r.1).unwrap_or(0)));
         }
         if since < 3.0 {
             ui.ctx().request_repaint();
@@ -792,6 +914,7 @@ impl App {
         // X-ray takes in what lies off the page; leaving it goes back to the page.
         if self.xray != self.xray_was {
             self.xray_was = self.xray;
+            self.xray_t0 = now;
             if self.focus.is_none() && self.want.is_none() && (view.extent.w() > view.page.w() + 1.0 || view.extent.h() > view.page.h() + 1.0) {
                 self.fly_to(now, fit);
             }
@@ -862,6 +985,24 @@ impl App {
         let pulse = ((now * 3.2).sin() * 0.5 + 0.5) as f32;
         let diff = page_diff(l, &view);
         draw_page(&p, ui.ctx(), &mut self.textures, &view, cam, rect, xr, sweep, appear, pulse, &diff);
+        // Measured redactions on this page: calipers and a reel of names.
+        if let Some(rep) = &l.report
+            && self.rev + 1 == l.pages_per_rev.len() {
+                let start0 = arrived.max(self.xray_t0) + 0.5;
+                let clicked_at = if resp.clicked() { resp.interact_pointer_pos() } else { None };
+                for (i, s) in rep.oracle.slots.iter().enumerate().filter(|(_, s)| s.page == self.page + 1) {
+                    let sr = Rect::from_two_pos(to_screen(cam, rect, s.rect[0], s.rect[3]), to_screen(cam, rect, s.rect[2], s.rect[1]));
+                    let choices = self.choices(i, s);
+                    if let Some(ptr) = clicked_at
+                        && sr.expand(4.0).contains(ptr) {
+                            let next = self.reels.get(&i).map(|r| r.1 + 1).unwrap_or(1);
+                            self.reels.insert(i, (now, if choices.is_empty() { 0 } else { next % choices.len() }));
+                            self.xray = true;
+                        }
+                    let (t0, pick) = self.reels.get(&i).map(|(t, c)| (t.max(start0), *c)).unwrap_or((start0, 0));
+                    draw_slot(&p, sr, s, i, xr, (now - t0) as f32, &choices, pick, now);
+                }
+            }
         // Focus ring.
         if let Some((rc, t0)) = self.focus {
             let age = (now - t0) as f32;
@@ -1364,6 +1505,170 @@ fn draw_word(p: &egui::Painter, cam: Cam, r: Rect, v: &PageView, idx: &[usize], 
     p.galley(pos2(bb.left(), baseline - galley.size().y * 0.8), galley, fade(col, a));
 }
 
+/// A measured redaction in x-ray: a violet void, calipers that open to its width, and a reel
+/// of names that spins and lands on what fits (or on blank letter slots when nothing can be
+/// told apart).
+#[allow(clippy::too_many_arguments)]
+fn draw_slot(p: &egui::Painter, sr: Rect, s: &crate::oracle::Slot, i: usize, xr: f32, t: f32, choices: &[crate::oracle::Fit], pick: usize, now: f64) {
+    if xr < 0.01 || sr.width() < 2.0 {
+        return;
+    }
+    let a = xr;
+    let glow = ((now * 2.4).sin() * 0.5 + 0.5) as f32;
+    p.rect_filled(sr.expand(2.0), 3, fade(Color32::from_rgb(26, 12, 44), a));
+    p.rect_stroke(sr.expand(2.0), 3, Stroke::new(1.0 + glow * 0.6, fade(VIOLET, a * (0.6 + 0.4 * glow))), StrokeKind::Outside);
+    // Calipers.
+    let ck = ease_out(t / 0.6);
+    let y = sr.top() - 9.0;
+    let half = sr.width() / 2.0 * ck + 2.0;
+    let cx = sr.center().x;
+    let st = Stroke::new(1.2, fade(VIOLET, a));
+    p.line_segment([pos2(cx - half, y), pos2(cx + half, y)], st);
+    for x in [cx - half, cx + half] {
+        p.line_segment([pos2(x, y - 4.0), pos2(x, sr.top() - 1.0)], st);
+    }
+    let lk = ease_out((t - 0.35) / 0.4);
+    pill(p, pos2(cx, y - 4.0), Align2::CENTER_BOTTOM, &format!("{:.2} pt  ·  {}–{} letters", s.width, s.letters.0, s.letters.1), VIOLET, a * lk);
+    // The reel.
+    let target = choices.get(pick % choices.len().max(1)).map(|f| f.text.clone());
+    let rolls = 16usize;
+    let spin = 2.2f32;
+    let first: Vec<&str> = crate::oracle::FIRST.split_whitespace().collect();
+    let lastn: Vec<&str> = crate::oracle::LAST.split_whitespace().collect();
+    let name_at = |k: usize| -> String {
+        if k + 1 == rolls {
+            return target.clone().unwrap_or_default();
+        }
+        if let Some(f) = choices.get((k * 7 + i) % (choices.len() + 3)) {
+            return f.text.clone();
+        }
+        let h = (k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        format!("{} {}", first[(h % first.len() as u64) as usize], lastn[((h >> 20) % lastn.len() as u64) as usize])
+    };
+    let rk = ease_out(((t - 0.4) / spin).clamp(0.0, 1.0));
+    let pos = rk * (rolls - 1) as f32;
+    let landed = rk >= 0.999;
+    let clip = p.with_clip_rect(sr.intersect(p.clip_rect()));
+    let h = sr.height();
+    let draw_name = |txt: &str, dy: f32, col: Color32| {
+        if txt.is_empty() {
+            return;
+        }
+        let mut size = (h * 0.74).max(4.0);
+        let gw = clip.layout_no_wrap(txt.to_string(), FontId::proportional(size), col).size().x;
+        if gw > sr.width() * 0.96 {
+            size *= sr.width() * 0.96 / gw;
+        }
+        clip.text(pos2(sr.center().x, sr.center().y + dy), Align2::CENTER_CENTER, txt, FontId::proportional(size), col);
+    };
+    if t > 0.4 {
+        let k0 = pos.floor() as usize;
+        let frac = pos - pos.floor();
+        if landed {
+            match &target {
+                Some(txt) => {
+                    clip.rect_filled(sr, 2, fade(VIOLET, a * 0.10 * (0.5 + glow)));
+                    draw_name(txt, 0.0, fade(mix(VIOLET, Color32::WHITE, 0.35 + 0.25 * glow), a));
+                }
+                None => {
+                    // Blank letter slots, as many as fit.
+                    let n = ((s.letters.0 + s.letters.1) / 2).clamp(1, 40);
+                    let cw = sr.width() / n as f32;
+                    for j in 0..n {
+                        let x = sr.left() + cw * (j as f32 + 0.5);
+                        let wob = ((now * 3.0 + j as f64 * 0.7).sin() * 0.5 + 0.5) as f32;
+                        clip.line_segment([pos2(x - cw * 0.32, sr.bottom() - h * 0.22), pos2(x + cw * 0.32, sr.bottom() - h * 0.22)], Stroke::new(1.5, fade(VIOLET, a * (0.45 + 0.4 * wob))));
+                    }
+                }
+            }
+        } else {
+            let blur = mix(DIM, VIOLET, rk);
+            draw_name(&name_at(k0), -frac * h, fade(blur, a * (1.0 - frac * 0.6)));
+            draw_name(&name_at((k0 + 1).min(rolls - 1)), (1.0 - frac) * h, fade(blur, a * (0.4 + frac * 0.6)));
+        }
+    }
+    // What it means, under the box.
+    if landed {
+        let bk = ease_out((t - 0.4 - spin) / 0.4);
+        let line = match choices.get(pick % choices.len().max(1)) {
+            Some(f) => {
+                let ghosts = if f.ghosts > 0 { format!("  ·  uses {} ghost letters", f.ghosts) } else { String::new() };
+                let more = if choices.len() > 1 { format!("  ·  {}/{} (click)", pick % choices.len() + 1, choices.len()) } else { String::new() };
+                format!("{:+.2} pt  ·  {}{ghosts}{more}", f.width - s.width, f.source)
+            }
+            None if s.matched > 0 => format!("{} of {} names fit: the width can't choose", s.matched, s.tried),
+            None => "type suspects in the Oracle tab".to_string(),
+        };
+        let line = if s.sole && !s.ghosts.is_empty() {
+            let g: String = s.ghosts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+            format!("{line}\nthe font's only redaction: it must contain {g}")
+        } else {
+            line
+        };
+        pill(p, pos2(sr.center().x, sr.bottom() + 6.0), Align2::CENTER_TOP, &line, VIOLET, a * bk);
+    }
+}
+
+/// Your own fits first, then the general search's only when few enough fit to mean something.
+fn reel_choices(mine: &[crate::oracle::Fit], s: &crate::oracle::Slot) -> Vec<crate::oracle::Fit> {
+    let mut out: Vec<crate::oracle::Fit> = mine.to_vec();
+    for f in &s.fits {
+        let reason = f.source == "your list" || f.source.starts_with("recovered") || s.matched <= 25;
+        if reason && !out.iter().any(|x| x.text == f.text) {
+            out.push(f.clone());
+        }
+    }
+    out
+}
+
+/// Small text on a dark rounded backing, so it reads over the page.
+fn pill(p: &egui::Painter, at: Pos2, align: Align2, text: &str, col: Color32, a: f32) {
+    if a <= 0.01 {
+        return;
+    }
+    let g = p.layout(text.to_string(), FontId::proportional(11.0), fade(col, a), 600.0);
+    let size = g.size() + vec2(14.0, 6.0);
+    let r = align.anchor_size(at, size);
+    p.rect_filled(r, 6, fade(Color32::from_rgb(18, 14, 30), a * 0.92));
+    p.rect_stroke(r, 6, Stroke::new(1.0, fade(col, a * 0.35)), StrokeKind::Inside);
+    p.galley(r.min + vec2(7.0, 3.0), g, col);
+}
+
+/// A font's letters as tiles; the ones nothing draws glow and float.
+fn ghost_card(ui: &mut egui::Ui, g: &crate::oracle::Ghost, k: f32, now: f64) {
+    let w = ui.available_width();
+    let tile = vec2(22.0, 26.0);
+    let per_row = (((w - 24.0) / (tile.x + 4.0)).floor() as usize).max(1);
+    let rows = g.carried.len().div_ceil(per_row).max(1);
+    let h = 52.0 + rows as f32 * (tile.y + 4.0) + 8.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    let rect = rect.translate(vec2((1.0 - k) * 36.0, 0.0));
+    let p = ui.painter();
+    p.rect_filled(rect, 10, fade(CARD, k));
+    p.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, fade(VIOLET, k));
+    p.text(rect.left_top() + vec2(14.0, 10.0), Align2::LEFT_TOP, clip(&g.font, 40), FontId::proportional(13.0), fade(INK, k));
+    let pages = if g.pages.len() <= 4 { g.pages.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ") } else { format!("{}–{}", g.pages[0], g.pages[g.pages.len() - 1]) };
+    p.text(rect.left_top() + vec2(14.0, 28.0), Align2::LEFT_TOP, format!("{} of {} letters drawn by nothing  ·  page {pages}", g.letters.len(), g.carried.len()), FontId::proportional(11.0), fade(DIM, k));
+    for (j, c) in g.carried.iter().enumerate() {
+        let (row, col) = (j / per_row, j % per_row);
+        let ghost = g.letters.contains(c);
+        let bob = if ghost { ((now * 2.0 + j as f64 * 0.9).sin() * 2.0) as f32 } else { 0.0 };
+        let tr = Rect::from_min_size(rect.left_top() + vec2(14.0 + col as f32 * (tile.x + 4.0), 50.0 + row as f32 * (tile.y + 4.0) + bob), tile);
+        if ghost {
+            let pulse = ((now * 2.4 + j as f64).sin() * 0.5 + 0.5) as f32;
+            p.rect_filled(tr.expand(2.0 + pulse * 2.0), 6, fade(VIOLET, k * 0.18));
+            p.rect_filled(tr, 5, fade(Color32::from_rgb(52, 30, 86), k));
+            p.rect_stroke(tr, 5, Stroke::new(1.2, fade(VIOLET, k)), StrokeKind::Inside);
+            p.text(tr.center(), Align2::CENTER_CENTER, c, FontId::proportional(15.0), fade(Color32::WHITE, k));
+        } else {
+            p.rect_filled(tr, 5, fade(BG, k * 0.6));
+            p.text(tr.center(), Align2::CENTER_CENTER, c, FontId::proportional(13.0), fade(FAINT, k));
+        }
+    }
+    ui.ctx().request_repaint();
+    ui.add_space(6.0);
+}
+
 // ── Side panel pieces ───────────────────────────────────────────────────────────────────────
 
 fn stat(ui: &mut egui::Ui, n: usize, label: &str, col: Color32) {
@@ -1718,5 +2023,20 @@ mod tests {
         let v = view("hidden.pdf", 0, 0);
         assert!(v.glyphs.iter().filter(|g| g.invisible).all(|g| g.lit));
         assert!(v.page.w() > 600.0 && v.extent.y1 > 1400.0, "off-page text widens the extent");
+    }
+
+    #[test]
+    fn the_reel_only_names_what_means_something() {
+        let p = crate::doc::Pdf::parse(std::fs::read(format!("{}/tests/fixtures/sealed.pdf", env!("CARGO_MANIFEST_DIR"))).unwrap());
+        let rep = crate::analysis::analyse(&p, std::path::Path::new("sealed.pdf"));
+        let mut s = rep.oracle.slots[0].clone();
+        let mine = crate::oracle::fit(&s, &[("Kwame Osei".into(), "your list".into()), ("Ama Owusu".into(), "your list".into())], 12).0;
+        let c = reel_choices(&mine, &s);
+        assert_eq!(c[0].text, "Kwame Osei");
+        assert!(!c.iter().any(|f| f.text == "Ama Owusu"));
+        // When thousands fit, only your own names are offered.
+        s.matched = 5000;
+        assert!(reel_choices(&[], &s).is_empty());
+        assert_eq!(reel_choices(&mine, &s).len(), 1);
     }
 }

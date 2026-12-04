@@ -253,6 +253,27 @@ pub struct Font {
     default_width: f64,
     std_widths: Option<&'static [u16; 95]>,
     pub type3: Option<[f64; 6]>,
+    /// The embedded TrueType program, when there is one: which glyphs have outlines.
+    program: Option<Program>,
+    /// A Type 1 subset's /CharSet: the characters its glyph names stand for.
+    charset: Option<std::collections::HashSet<String>>,
+}
+
+#[derive(Clone, Debug)]
+enum GidMap {
+    /// Code = CID = glyph id.
+    Identity,
+    Table(Vec<u16>),
+    /// A simple font's code through the program's own cmap; `true` for a (3,0) symbol cmap.
+    Cmap(std::collections::HashMap<u32, u16>, bool),
+    /// Through the program's Unicode cmap.
+    Unicode(std::collections::HashMap<u32, u16>),
+}
+
+#[derive(Clone, Debug)]
+struct Program {
+    drawn: Vec<bool>,
+    map: GidMap,
 }
 
 pub struct Glyph {
@@ -270,6 +291,15 @@ impl Font {
     }
 
     pub fn load(pdf: &Pdf, rev: usize, d: &Dict) -> Font {
+        let mut f = Font::load_inner(pdf, rev, d);
+        if f.program.is_some() && !f.codes().iter().any(|&c| f.drawn(c) == Some(true)) {
+            // The program's glyph map doesn't fit how the document uses it: don't trust it.
+            f.program = None;
+        }
+        f
+    }
+
+    fn load_inner(pdf: &Pdf, rev: usize, d: &Dict) -> Font {
         let sub = d.name("Subtype").unwrap_or(b"");
         let base = d.name("BaseFont").map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
         let mut f = Font { name: base.clone(), default_width: 500.0, ..Default::default() };
@@ -291,6 +321,18 @@ impl Font {
                 if let Some(w) = pdf.dict_get(rev, desc, "W")
                     && let Some(a) = w.as_array() {
                         f.parse_cid_widths(pdf, rev, a);
+                    }
+                let identity = matches!(d.name("Encoding"), Some(b"Identity-H") | Some(b"Identity-V"));
+                if identity
+                    && let Some(tt) = truetype(pdf, rev, desc) {
+                        let map = match pdf.dict_get(rev, desc, "CIDToGIDMap") {
+                            Some(m) if m.as_stream().is_some() => {
+                                let b = pdf.decode(m.as_stream().unwrap());
+                                GidMap::Table(b.bytes().chunks(2).map(|c| if c.len() == 2 { u16::from_be_bytes([c[0], c[1]]) } else { 0 }).collect())
+                            }
+                            _ => GidMap::Identity,
+                        };
+                        f.program = Some(Program { drawn: tt.drawn, map });
                     }
             }
             return f;
@@ -352,6 +394,27 @@ impl Font {
                 && mw > 0.0 {
                     f.default_width = mw;
                 }
+        if sub == b"TrueType"
+            && let Some(tt) = truetype(pdf, rev, d) {
+                let pick = |p: u16, e: u16| tt.cmaps.iter().find(|(k, _)| *k == (p, e)).map(|(_, m)| m.clone());
+                // The order PDF readers use: Unicode first, then the symbol table, then Mac.
+                let map = if let Some(m) = pick(3, 1) {
+                    Some(GidMap::Unicode(m))
+                } else if let Some(m) = pick(3, 0) {
+                    Some(GidMap::Cmap(m, true))
+                } else {
+                    pick(1, 0).map(|m| GidMap::Cmap(m, false))
+                };
+                if let Some(map) = map {
+                    f.program = Some(Program { drawn: tt.drawn, map });
+                }
+            }
+        if let Some(fd) = pdf.dict_get(rev, d, "FontDescriptor")
+            && let Some(cs) = fd.as_dict().and_then(|x| x.get("CharSet")).and_then(|x| pdf.resolve(rev, x))
+            && let Obj::Str(b) = &*cs {
+                let names = String::from_utf8_lossy(b);
+                f.charset = Some(names.split('/').filter_map(|n| glyph_name(n.trim())).collect());
+            }
         if f.widths.is_empty() {
             let core = lower.split('+').next_back().unwrap_or(&lower).to_string();
             if core.contains("courier") {
@@ -365,6 +428,111 @@ impl Font {
             }
         }
         f
+    }
+
+    /// The font's name carries a subset tag (ABCDEF+Name): only the glyphs used were embedded.
+    pub fn is_subset(&self) -> bool {
+        let b = self.name.as_bytes();
+        b.len() > 7 && b[6] == b'+' && b[..6].iter().all(u8::is_ascii_uppercase)
+    }
+
+    /// The name without the subset tag.
+    pub fn family(&self) -> String {
+        if self.is_subset() { self.name[7..].to_string() } else { self.name.clone() }
+    }
+
+    fn unicode_of(&self, code: u32) -> Option<String> {
+        self.to_unicode.get(&code).cloned().or_else(|| if code < 256 && !self.two_byte { self.simple.get(code as usize).cloned().flatten() } else { None }).filter(|t| !t.is_empty() && t != "\u{FFFD}")
+    }
+
+    /// Does the embedded program have an outline for this code? None when it can't tell.
+    fn drawn(&self, code: u32) -> Option<bool> {
+        let p = self.program.as_ref()?;
+        let gid = match &p.map {
+            GidMap::Identity => Some(code as u16),
+            GidMap::Table(t) => t.get(code as usize).copied(),
+            GidMap::Cmap(m, sym) => {
+                if *sym {
+                    m.get(&code).or_else(|| m.get(&(0xF000 | code))).or_else(|| m.get(&(0xF100 | code))).or_else(|| m.get(&(0xF200 | code))).copied()
+                } else {
+                    // A Mac Roman cmap: go through the character, not the code (the PDF's own
+                    // encoding is usually WinAnsi, where the same code is another letter).
+                    match self.unicode_of(code) {
+                        Some(t) if code >= 128 => (0..=255u8).find(|&b| macroman(b).map(String::from).as_deref() == Some(t.as_str())).and_then(|b| m.get(&(b as u32))).copied(),
+                        _ => m.get(&code).copied(),
+                    }
+                }
+            }
+            GidMap::Unicode(m) => {
+                let t = self.unicode_of(code)?;
+                let mut cs = t.chars();
+                let (Some(c), None) = (cs.next(), cs.next()) else { return None };
+                m.get(&(c as u32)).copied()
+            }
+        };
+        Some(match gid {
+            Some(0) | None => false,
+            Some(g) => p.drawn.get(g as usize).copied().unwrap_or(false),
+        })
+    }
+
+    fn width_of(&self, code: u32) -> f64 {
+        let w = self.widths.get(&code).copied().or_else(|| {
+            let t = self.std_widths?;
+            (32..=126).contains(&code).then(|| t[(code - 32) as usize] as f64)
+        });
+        let w = w.unwrap_or(self.default_width);
+        match self.type3 {
+            Some(m) => w * m[0] * 1000.0,
+            None => w,
+        }
+    }
+
+    fn codes(&self) -> Vec<u32> {
+        let mut c: std::collections::BTreeSet<u32> = self.to_unicode.keys().copied().collect();
+        c.extend(self.widths.keys().copied());
+        if !self.two_byte {
+            c.extend((0..256u32).filter(|&i| self.simple.get(i as usize).is_some_and(|x| x.is_some())));
+        }
+        c.into_iter().collect()
+    }
+
+    /// Whether `carried` comes from the embedded program or its declared character set, rather
+    /// than from tables that may list more than was embedded.
+    pub fn carried_is_proven(&self) -> bool {
+        self.program.is_some() || self.charset.is_some()
+    }
+
+    /// The characters this font can draw, as far as the file shows, with their advance widths
+    /// (in thousandths of the font size). For a subset font: what the document used when the
+    /// font was embedded.
+    pub fn carried(&self) -> Vec<(String, f64)> {
+        let mut out: Vec<(String, f64)> = Vec::new();
+        for code in self.codes() {
+            let Some(t) = self.unicode_of(code) else { continue };
+            if self.widths.is_empty() && !(32..=126).contains(&code) && !self.two_byte {
+                // A standard font with no width table: only ASCII widths are known.
+                continue;
+            }
+            let w = self.width_of(code);
+            if !self.two_byte && self.widths.get(&code) == Some(&0.0) && t != " " {
+                // A zero width in a simple font's table: a code the subset left out.
+                continue;
+            }
+            let ok = match self.drawn(code) {
+                Some(d) => d || t == " ",
+                None if self.charset.is_some() => self.charset.as_ref().is_some_and(|c| c.contains(&t)) || t == " ",
+                None => {
+                    let listed = if self.two_byte { self.widths.contains_key(&code) || self.to_unicode.contains_key(&code) } else { true };
+                    let wide = self.widths.get(&code).is_none_or(|w| *w > 0.0);
+                    if self.is_subset() { self.to_unicode.contains_key(&code) && listed && wide } else { listed && wide }
+                }
+            };
+            if ok && !out.iter().any(|(x, _)| *x == t) {
+                out.push((t, w));
+            }
+        }
+        out
     }
 
     fn parse_cid_widths(&mut self, pdf: &Pdf, rev: usize, a: &[Obj]) {
@@ -523,6 +691,14 @@ impl Font {
         }
         out
     }
+}
+
+/// The TrueType program in a font descriptor (FontFile2) of this font dictionary.
+fn truetype(pdf: &Pdf, rev: usize, d: &Dict) -> Option<crate::sfnt::TrueType> {
+    let fd = pdf.dict_get(rev, d, "FontDescriptor")?;
+    let ff = pdf.dict_get(rev, fd.as_dict()?, "FontFile2")?;
+    let data = pdf.decode(ff.as_stream()?);
+    crate::sfnt::parse(data.bytes())
 }
 
 #[cfg(test)]
