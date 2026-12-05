@@ -62,6 +62,7 @@ enum Tab {
     Traces,
     Timeline,
     Oracle,
+    Printer,
 }
 
 enum Screen {
@@ -116,6 +117,7 @@ pub struct App {
     reels: HashMap<usize, (f64, usize)>,
     /// Many documents as a star map, kept while one of them is open.
     galaxy: Option<super::galaxy::Galaxy>,
+    printer: super::printer::Printer,
 }
 
 impl App {
@@ -171,6 +173,7 @@ impl App {
             suspect_fits: Vec::new(),
             reels: HashMap::new(),
             galaxy: None,
+            printer: super::printer::Printer::new(),
         };
         if files.len() > 1 || files.first().is_some_and(|f| f.is_dir()) {
             app.constellation(ctx, &files);
@@ -193,6 +196,7 @@ impl App {
         self.pending.clear();
         self.arrived.clear();
         self.textures.clear();
+        self.printer.clear();
         self.rev = 0;
         self.page = 0;
         self.cam = None;
@@ -643,6 +647,8 @@ impl App {
                 (format!("{} hidden", roll(n_hid, 0.2)), CYAN)
             } else if n_slots > 0 || n_ghost > 0 {
                 (if n_slots > 0 { format!("{} measured", roll(n_slots, 0.2)) } else { format!("{} ghost letters", roll(n_ghost, 0.2)) }, VIOLET)
+            } else if !rep.dots.scans.is_empty() {
+                ("the printer signed it".to_string(), super::printer::YELLOW)
             } else if n_lab > 0 {
                 ("only old labels under boxes".to_string(), VIOLET)
             } else {
@@ -653,6 +659,8 @@ impl App {
                 "passages someone tried to remove".to_string()
             } else if n_hid == 0 && (n_slots > 0 || n_ghost > 0) {
                 "redacted properly, but the holes still have a size and the fonts remember letters".to_string()
+            } else if n_hid == 0 && !rep.dots.scans.is_empty() {
+                "a colour laser printer's yellow tracking dots survive in the scan".to_string()
             } else if n_lab > 0 && n_hid == 0 {
                 "the redactions were relabelled; the content was removed properly".to_string()
             } else if n_hid > 0 {
@@ -669,6 +677,8 @@ impl App {
                 if n_slots > 0 || n_ghost > 0 {
                     stat(ui, roll(n_slots, 0.65), "measured", VIOLET);
                     stat(ui, roll(n_ghost, 0.7), "ghost letters", VIOLET);
+                } else if !rep.dots.scans.is_empty() {
+                    stat(ui, roll(rep.dots.scans.iter().map(|s| s.dots).sum(), 0.7), "tracking dots", super::printer::YELLOW);
                 } else {
                     stat(ui, roll(rep.traces.timeline.len(), 0.7), "dated events", DIM);
                 }
@@ -678,28 +688,45 @@ impl App {
             }
         });
         // Tabs with a sliding underline.
-        let tabs = [(Tab::Findings, "Findings"), (Tab::Oracle, "Oracle"), (Tab::Versions, "Versions"), (Tab::Leftovers, "Leftovers"), (Tab::Traces, "Traces"), (Tab::Timeline, "Timeline")];
+        let mut tabs = vec![(Tab::Findings, "Findings"), (Tab::Oracle, "Oracle")];
+        if !rep.dots.scans.is_empty() {
+            tabs.push((Tab::Printer, "Printer"));
+        }
+        tabs.extend([(Tab::Versions, "Versions"), (Tab::Leftovers, "Leftovers"), (Tab::Traces, "Traces"), (Tab::Timeline, "Timeline")]);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let w = row.width() / tabs.len() as f32;
+        // Each tab as wide as its name needs, sharing out the row.
+        let weights: Vec<f32> = tabs.iter().map(|(_, l)| l.len() as f32 + 3.0).collect();
+        let unit = row.width() / weights.iter().sum::<f32>();
         let mut sel_x = 0.0;
+        let mut sel_w = 0.0;
+        let mut x = row.left();
         for (i, (t, label)) in tabs.iter().enumerate() {
-            let rr = Rect::from_min_size(pos2(row.left() + i as f32 * w, row.top()), vec2(w, row.height()));
+            let w = weights[i] * unit;
+            let rr = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
+            x += w;
             let resp = ui.interact(rr, ui.scope_id().with(("tab", i)), Sense::click());
             let on = self.tab == *t;
             let h = ui.ctx().animate_bool_with_time(ui.scope_id().with(("tabh", i)), resp.hovered() || on, 0.15);
-            ui.painter().text(rr.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.0), mix(DIM, if *t == Tab::Oracle && !(rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty()) { VIOLET } else { INK }, h));
+            ui.painter().text(rr.center(), Align2::CENTER_CENTER, *label, FontId::proportional(13.0), mix(DIM, if *t == Tab::Oracle && !(rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty()) { VIOLET } else if *t == Tab::Printer { super::printer::YELLOW } else { INK }, h));
             if resp.clicked() && !on {
                 self.tab = *t;
                 self.tab_t0 = now;
             }
             if on {
                 sel_x = rr.left();
+                sel_w = rr.width();
             }
         }
         let ux = ui.ctx().animate_value_with_time(ui.scope_id().with("tabline"), sel_x, 0.25);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(ux + 8.0, row.bottom() - 3.0), vec2(w - 16.0, 3.0)), 2, if self.tab == Tab::Oracle { VIOLET } else { AMBER });
+        let uw = ui.ctx().animate_value_with_time(ui.scope_id().with("tabw"), sel_w, 0.25);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(ux + 6.0, row.bottom() - 3.0), vec2((uw - 12.0).max(4.0), 3.0)), 2, match self.tab {
+            Tab::Oracle => VIOLET,
+            Tab::Printer => super::printer::YELLOW,
+            _ => AMBER,
+        });
         ui.painter().line_segment([pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom())], Stroke::new(1.0, CARD));
         let tab_since = (now - self.tab_t0) as f32;
+        let mut go_page = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| match self.tab {
                 Tab::Findings => self.findings(ui, rep, tab_since, now),
@@ -708,14 +735,30 @@ impl App {
                 Tab::Traces => traces(ui, rep, tab_since),
                 Tab::Timeline => timeline(ui, rep, tab_since),
                 Tab::Oracle => self.oracle_tab(ui, rep, tab_since, now),
+                Tab::Printer => {
+                    if let Some(page) = super::printer::tab(&mut self.printer, ui, &rep.dots.scans, tab_since, now) {
+                        let last = rep.revisions.len().saturating_sub(1);
+                        go_page = Some((last, page - 1));
+                    }
+                }
             });
         });
+        if let Some((r, page)) = go_page {
+            self.go(now, r, page, None);
+        }
     }
 
     fn findings(&mut self, ui: &mut egui::Ui, rep: &crate::analysis::Report, since: f32, now: f64) {
         let mut idx = 0usize;
         if rep.recovered.is_empty() && rep.hidden.is_empty() {
-            if rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty() {
+            if !rep.dots.scans.is_empty() && rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty() {
+                empty_note(ui, "No text was covered, removed, hidden or left behind. But the page was printed on a colour laser printer, and the scan kept the faint yellow dots it adds: a code for the machine and the moment.");
+                ui.add_space(8.0);
+                if ui.button(egui::RichText::new("Read them in the Printer tab  ›").color(super::printer::YELLOW)).clicked() {
+                    self.tab = Tab::Printer;
+                    self.tab_t0 = now;
+                }
+            } else if rep.oracle.slots.is_empty() && rep.oracle.ghosts.is_empty() {
                 empty_note(ui, "Nothing covered, removed, hidden or left behind was found in this file.");
             } else {
                 empty_note(ui, "Nothing was left under the redactions: they were applied properly. But each hole keeps the width of what was in it, and the fonts still carry its letters.");

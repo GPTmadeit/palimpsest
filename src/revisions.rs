@@ -48,6 +48,8 @@ pub struct Scanned {
     pub ocr_pages: Vec<usize>,
     /// What the final version's pages show about its applied redactions and font subsets.
     pub facts: crate::oracle::Facts,
+    /// Pictures on the final version's pages: (page, object, where drawn).
+    pub images: Vec<(usize, u32, crate::content::Rect)>,
 }
 
 pub fn scan(pdf: &Pdf) -> Scanned {
@@ -64,6 +66,7 @@ pub fn scan_with(pdf: &Pdf, progress: &dyn Fn(usize, f32)) -> Scanned {
     let mut prev_pages: Vec<u32> = Vec::new();
     let mut prev_annots = 0usize;
     let mut facts = crate::oracle::Facts::default();
+    let mut images = Vec::new();
     for r in 0..pdf.revs.len() {
         let rev = &pdf.revs[r];
         let pages = pdf.pages(r);
@@ -78,6 +81,7 @@ pub fn scan_with(pdf: &Pdf, progress: &dyn Fn(usize, f32)) -> Scanned {
             }
             if r == pdf.last() {
                 crate::oracle::page_facts(&s, i + 1, &mut facts);
+                images.extend(s.page.images.iter().filter_map(|(n, r)| n.map(|n| (i + 1, n, *r))));
             }
             lines.push(s.all_lines);
             hid.extend(s.hidden);
@@ -136,7 +140,7 @@ pub fn scan_with(pdf: &Pdf, progress: &dyn Fn(usize, f32)) -> Scanned {
         text.push(lines);
         hidden_all.push(hid);
     }
-    Scanned { revs, text, hidden: hidden_all, ocr_pages, facts }
+    Scanned { revs, text, hidden: hidden_all, ocr_pages, facts, images }
 }
 
 /// Line diff between two revisions' text, refined to words where a line was edited.

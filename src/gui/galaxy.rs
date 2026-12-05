@@ -48,6 +48,7 @@ pub fn kind_color(k: LinkKind) -> Color32 {
         LinkKind::SameDocument => Color32::from_rgb(255, 120, 200),
         LinkKind::SameFile => VIOLET,
         LinkKind::SameImage => AMBER,
+        LinkKind::SamePrinter => super::printer::YELLOW,
         LinkKind::FontSession => CYAN,
         LinkKind::Passage => GREEN,
         LinkKind::Person => Color32::from_rgb(150, 160, 190),
@@ -63,6 +64,8 @@ fn star_color(p: &Print) -> Color32 {
         CYAN
     } else if p.measured > 0 || p.ghosts > 0 {
         VIOLET
+    } else if !p.printers.is_empty() {
+        super::printer::YELLOW
     } else {
         Color32::from_rgb(214, 222, 240)
     }
@@ -225,7 +228,7 @@ impl Galaxy {
         }
         ui.add_space(10.0);
         // Legend.
-        for k in [LinkKind::SameDocument, LinkKind::SameFile, LinkKind::SameImage, LinkKind::FontSession, LinkKind::Passage, LinkKind::Person] {
+        for k in [LinkKind::SameDocument, LinkKind::SameFile, LinkKind::SameImage, LinkKind::SamePrinter, LinkKind::FontSession, LinkKind::Passage, LinkKind::Person] {
             let n = self.links.iter().filter(|l| l.kind == k).count();
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(22.0, 12.0), Sense::hover());
@@ -234,7 +237,7 @@ impl Galaxy {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            for (c, t) in [(AMBER, "text recovered"), (CYAN, "hidden text"), (VIOLET, "redactions measured")] {
+            for (c, t) in [(AMBER, "text recovered"), (CYAN, "hidden text"), (VIOLET, "redactions measured"), (super::printer::YELLOW, "printer dots")] {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, c);
                 ui.label(egui::RichText::new(t).size(11.5).color(DIM));
@@ -325,6 +328,9 @@ impl Galaxy {
             }
             if p.ghosts > 0 {
                 found.push(format!("{} ghost letters", p.ghosts));
+            }
+            for (serial, when) in &p.printers {
+                found.push(format!("printer {serial}, {when}"));
             }
             if !found.is_empty() {
                 ui.label(egui::RichText::new(found.join("  ·  ")).size(12.5).color(star_color(&p)));
@@ -492,7 +498,7 @@ impl Galaxy {
                 p.circle_stroke(at, r + rk * 40.0, Stroke::new(2.0 * (1.0 - rk), fade(c, (1.0 - rk) * 0.8)));
             }
             let tw = ((now * 1.7 + i as f64 * 1.3).sin() * 0.5 + 0.5) as f32;
-            let findings = pr.recovered + pr.hidden + pr.measured + pr.ghosts > 0;
+            let findings = pr.recovered + pr.hidden + pr.measured + pr.ghosts + pr.printers.len() > 0;
             for (g, s) in [(3.2, 0.05), (2.2, 0.09), (1.5, 0.16)] {
                 p.circle_filled(at, r * g * if findings { 1.0 + 0.15 * tw } else { 1.0 }, fade(c, s * a * k));
             }

@@ -3,6 +3,7 @@
 mod app;
 mod galaxy;
 mod model;
+mod printer;
 
 use eframe::egui;
 use std::path::PathBuf;

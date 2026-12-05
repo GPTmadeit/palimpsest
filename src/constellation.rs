@@ -37,6 +37,8 @@ pub struct Print {
     pub hidden: usize,
     pub measured: usize,
     pub ghosts: usize,
+    /// Printer serials read from tracking dots, with when each page was printed.
+    pub printers: Vec<(String, String)>,
     pub locked: bool,
     pub failed: Option<String>,
     #[serde(skip)]
@@ -50,6 +52,7 @@ pub enum LinkKind {
     SameDocument,
     SameFile,
     SameImage,
+    SamePrinter,
     FontSession,
     Passage,
     Person,
@@ -61,6 +64,7 @@ impl LinkKind {
             LinkKind::SameDocument => "the same source document",
             LinkKind::SameFile => "the same original file",
             LinkKind::SameImage => "the same picture, byte for byte",
+            LinkKind::SamePrinter => "printed on the same printer (tracking dots)",
             LinkKind::FontSession => "fonts cut in the same writing session",
             LinkKind::Passage => "the same passages of text",
             LinkKind::Person => "the same person",
@@ -71,6 +75,7 @@ impl LinkKind {
         match self {
             LinkKind::SameDocument | LinkKind::SameFile => 1.0,
             LinkKind::SameImage => 0.8,
+            LinkKind::SamePrinter => 0.7,
             LinkKind::FontSession => 0.75,
             LinkKind::Passage => 0.6,
             LinkKind::Person => 0.35,
@@ -183,6 +188,7 @@ pub fn fingerprint(pdf: &Pdf, rep: &Report, name: &str, path: &str) -> Print {
     p.hidden = rep.hidden.iter().filter(|h| h.kind != crate::hidden::Kind::CoveredLabel).count();
     p.measured = rep.oracle.slots.len();
     p.ghosts = rep.oracle.ghosts.iter().map(|g| g.letters.len()).sum();
+    p.printers = rep.dots.scans.iter().filter_map(|s| s.docucolor.as_ref().map(|d| (d.serial.clone(), d.printed()))).collect();
     p
 }
 
@@ -214,6 +220,10 @@ pub fn links_to(prints: &[Print], n: usize) -> Vec<Link> {
         let imgs: Vec<(&String, &(i64, i64))> = a.image_hashes.iter().filter(|(h, _)| b.image_hashes.contains_key(*h)).collect();
         if let Some((h, (w, ht))) = imgs.first() {
             push(LinkKind::SameImage, format!("{} identical {} ({w}×{ht}, sha256 {}…)", imgs.len(), if imgs.len() == 1 { "picture" } else { "pictures" }, &h[..12]), imgs.len());
+        }
+        if let Some(((sa, ta), (_, tb))) = a.printers.iter().find_map(|x| b.printers.iter().find(|y| y.0 == x.0).map(|y| (x, y))) {
+            let when = if ta == tb { format!("both printed {ta}") } else { format!("printed {ta} and {tb}") };
+            push(LinkKind::SamePrinter, format!("printer serial {sa}, {when}"), 1);
         }
         let fonts: Vec<&String> = a.fonts.iter().filter(|f| b.fonts.contains(f)).collect();
         if let Some(f) = fonts.first() {
@@ -349,5 +359,24 @@ mod tests {
     fn placeholder_subset_tags_link_nothing() {
         assert!(!random_tag("AAAAAA") && !random_tag("ABCDEE") && !random_tag("BAAAAA"));
         assert!(random_tag("KYJVLJ") && random_tag("CAFLCM"));
+    }
+
+    #[test]
+    fn pages_from_one_printer_are_tied_by_its_serial() {
+        let a = Print { name: "a".into(), printers: vec![("00482193".into(), "2024-08-02 23:47".into())], ..Default::default() };
+        let b = Print { name: "b".into(), printers: vec![("00482193".into(), "2024-08-05 08:10".into())], ..Default::default() };
+        let c = Print { name: "c".into(), printers: vec![("00111111".into(), "2024-08-02 23:47".into())], ..Default::default() };
+        let prints = vec![a, b, c];
+        let links: Vec<Link> = (0..3).flat_map(|n| links_to(&prints, n)).collect();
+        let tied: Vec<&Link> = links.iter().filter(|l| l.kind == LinkKind::SamePrinter).collect();
+        assert_eq!(tied.len(), 1, "{links:#?}");
+        assert!(tied[0].detail.contains("00482193") && tied[0].detail.contains("2024-08-05"));
+    }
+
+    #[test]
+    fn the_printed_fixture_reads_its_tracking_dots() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/printed.pdf");
+        let p = read(std::path::Path::new(path));
+        assert_eq!(p.printers, vec![("00482193".to_string(), "2024-08-02 23:47".to_string())]);
     }
 }

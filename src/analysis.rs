@@ -40,6 +40,8 @@ pub struct Report {
     pub traces: meta::Traces,
     /// Applied redactions measured against the font, and letters the fonts still carry.
     pub oracle: crate::oracle::Oracle,
+    /// Printer tracking dots in colour scans.
+    pub dots: crate::dots::Dots,
     /// The final version's text, page by page.
     #[serde(skip)]
     pub final_text: Vec<Vec<String>>,
@@ -111,7 +113,9 @@ pub fn analyse_guessing(pdf: &Pdf, path: &Path, guesses: &[String], progress: &d
     let facts = std::mem::take(&mut scanned.facts);
     let known: Vec<(String, String)> = recovered.iter().map(|r| (r.text.clone(), format!("recovered: {}", r.how))).collect();
     let oracle = crate::oracle::finish(facts, &scanned.text, guesses, &known);
-    progress("collecting traces", 0.93);
+    progress("looking for printer dots", 0.92);
+    let dots = crate::dots::find(pdf, last, &scanned.images, &|f| progress("looking for printer dots", 0.92 + f * 0.05));
+    progress("collecting traces", 0.97);
     let mut sha = Sha256::new();
     sha.update(&pdf.data);
     Report {
@@ -129,6 +133,7 @@ pub fn analyse_guessing(pdf: &Pdf, path: &Path, guesses: &[String], progress: &d
         leftovers,
         traces: meta::traces(pdf),
         oracle,
+        dots,
         final_text: scanned.text.get(last).cloned().unwrap_or_default(),
     }
 }

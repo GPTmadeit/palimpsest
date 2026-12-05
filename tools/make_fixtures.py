@@ -214,6 +214,69 @@ ex.insert_pdf(src)
 ex.set_metadata({"title": "Forwarded excerpt", "producer": "another tool"})
 ex.save(path("excerpt.pdf"), garbage=4, deflate=True)
 
+# 8. A colour scan of a page from a colour laser printer that hides a Xerox DocuColor tracking
+# code: a faint 15 x 8 grid of yellow dots, repeated across the page. Scanned at 600 dpi, slightly
+# askew, JPEG-compressed with the usual halved colour resolution. The serial and time are made up.
+from PIL import ImageDraw, ImageFilter, ImageFont
+import math
+import random
+
+
+def docucolor(serial, y, mo, d, hh, mm):
+    m = [[0] * 15 for _ in range(8)]
+
+    def put(col, v):
+        for r in range(1, 8):
+            m[r][col - 1] = (v >> (7 - r)) & 1
+
+    for col, v in [(2, mm), (5, hh), (6, d), (7, mo), (8, y % 100), (10, 127),
+                   (11, serial[3]), (12, serial[2]), (13, serial[1]), (14, serial[0])]:
+        put(col, v)
+    for r in range(1, 8):
+        m[r][0] = 1 - sum(m[r][1:]) % 2
+    for c in range(15):
+        m[0][c] = 1 - sum(m[r][c] for r in range(1, 8)) % 2
+    return m
+
+
+DPI, S = 600, 2
+W, H = int(4.5 * DPI), int(3 * DPI)
+big = Image.new("RGB", (W * S, H * S), (246, 245, 241))
+dr = ImageDraw.Draw(big)
+code = docucolor([0, 48, 21, 93], 2024, 8, 2, 23, 47)
+pitch = 1.016 / 25.4 * DPI * S
+turn = math.radians(0.4)
+for tj in range(int(H * S / pitch / 12) + 2):
+    for ti in range(int(W * S / pitch / 20) + 2):
+        for r in range(8):
+            for c in range(15):
+                if code[r][c]:
+                    gx, gy = (ti * 20 + c) * pitch + 50, (tj * 12 + r) * pitch + 35
+                    x, y = gx * math.cos(turn) - gy * math.sin(turn), gx * math.sin(turn) + gy * math.cos(turn)
+                    rad = 0.055 / 25.4 * DPI * S
+                    dr.ellipse([x - rad, y - rad, x + rad, y + rad], fill=(250, 238, 40))
+font = ImageFont.truetype("/usr/share/fonts/liberation/LiberationSerif-Regular.ttf", 34 * S)
+lines = ["FIELD OFFICE - INTERNAL", "", "Shipment 4471 was moved to the north depot", "on Friday night. Only three people knew the",
+         "route in advance. Keep this note off email.", "", "                          - R."]
+dr.rectangle([180 * S, (190 + 2 * 62) * S - 4, 1640 * S, (190 + 2 * 62 + 46) * S], fill=(250, 240, 120))
+for i, line in enumerate(lines):
+    dr.text((180 * S, (190 + i * 62) * S), line, fill=(28, 28, 32), font=font)
+scan = big.resize((W, H), Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.6))
+rng = random.Random(7)
+px = scan.load()
+for _ in range(W * H // 6):
+    x, y = rng.randrange(W), rng.randrange(H)
+    p = px[x, y]
+    n = rng.randint(-4, 4)
+    px[x, y] = tuple(max(0, min(255, v + n)) for v in p)
+buf = io.BytesIO()
+scan.save(buf, "JPEG", quality=85, subsampling=2)
+d = pymupdf.open()
+pg = d.new_page(width=612, height=792)
+pg.insert_image(pymupdf.Rect(72, 72, 72 + 4.5 * 72, 72 + 3 * 72), stream=buf.getvalue())
+d.set_metadata({"title": "scan", "producer": "fixture scanner"})
+d.save(path("printed.pdf"), garbage=4, deflate=True)
+
 print("fixtures in", OUT)
 for f in sorted(os.listdir(OUT)):
     print(f"  {f:20} {os.path.getsize(path(f)):7} bytes")

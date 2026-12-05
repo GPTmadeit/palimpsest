@@ -15,6 +15,7 @@ palimpsest reads a PDF at the level of its bytes and digs all of that out:
   - identical embedded pictures;
   - font subsets cut in the same writing session;
   - the same people and the same passages.
+- **The printer's signature.** Colour laser printers hide a faint grid of yellow dots on every page they print. When such a page is scanned in colour, the dots come along into the PDF. palimpsest finds them, fits the grid and decodes the Xerox DocuColor layout: **the printer's serial number and the date and time it printed the page.**
 - **Text hidden in plain sight:** white on white, invisible render mode, under 1 pt, off the page, clipped away, fully transparent, or in a switched-off layer.
 - **Leftovers.** Objects nothing in the document uses any more: replaced page content, removed pages and images, old annotations and old metadata. It reads the text out of them.
 - **Traces:**
@@ -83,10 +84,26 @@ Stars appear as files are read, and related ones pull together into constellatio
 | same original file | the permanent first trailer ID: copies, re-saves, encrypted or linearized versions |
 | same picture | an embedded image identical byte for byte |
 | fonts from one session | a font subset tag (the random `ABCDEF+` in `ABCDEF+Arial`) both carry. Tags are drawn at random each time a file is written, so a shared one means the files were written together, or one was built from the other. Placeholder tags such as `AAAAAA+` are ignored. |
+| same printer | the same printer serial, read from tracking dots in the scans |
 | same passages | at least three runs of eight words in common |
 | same person | the same author or commenter (shown, but not used to group) |
 
 Click a star for everything that ties it to the others, with the evidence. Double-click to open it, and **‹ Constellation** takes you back. On the command line: `palimpsest link FOLDER` (`--json`, `--all`).
+
+### The Printer: tracking dots in colour scans
+
+![A scan under the blue lamp: the yellow dot grid, the DocuColor block outlined, its columns read out as serial 00482193, printed 2024-08-02 23:47](docs/screenshots/printer.png)
+
+Many colour laser printers and copiers add a **Machine Identification Code** to every page: dots about a tenth of a millimetre across, in yellow on white, which the eye can't pick out. A colour scan at 300–600 dpi often keeps them. When a scanned page carries them, a **Printer** tab appears:
+- a blue lamp sweeps across the scan, and under it the yellow dots turn into bright points on dark paper (the same trick as looking at a print under blue light);
+- the grid they sit on is drawn in, and each dot gets a ring;
+- the DocuColor block is outlined on the scan, then read column by column, with the serial number and print time typed out.
+
+Hover a column of the block to see what it holds and where its dots are on the scan.
+
+The decoding follows the [EFF's 2005 DocuColor guide](https://w2.eff.org/Privacy/printers/docucolor/). The block is 15 columns by 8 rows. The top row and the leftmost column are odd parity, and palimpsest uses them to put a single damaged dot right. The columns hold the minute, hour, day, month, year and a serial number, two digits per column. The pattern repeats all over the page. palimpsest votes across every copy and says how many copies agree on their own. It reads the block whichever way up the page was scanned.
+
+Other makers use other layouts, whose meanings have not been published. For those, palimpsest shows the repeating pattern it found, and doesn't guess what it means.
 
 | Text placed off the page, white, invisible and microscopic | A deletion between versions | Old labels under new boxes (Mueller report) |
 |---|---|---|
@@ -180,7 +197,8 @@ palimpsest --password secret locked.pdf  # files that need a password to open
    Redaction labels such as "Harm to Ongoing Matter" or "(b)(6)" that sit under newer boxes are reported as labels, not as content.
 4. **What was removed.** Consecutive versions are compared line by line, then word by word, by longest common subsequence. Text that disappears and never comes back is "removed". Objects that no version's document refers to any more are read for text, images and metadata.
 5. **Measuring what was removed properly.** A redaction is a dark box with no text under it, sitting on a line of text. When there are words on both sides in the same font, the hole's width is the gap between them. Otherwise it is the box's width, which is only approximate. Candidate widths come from the font's own width table, plus the character and word spacing in force. On justified lines, the spaces are widened by the median stretch measured from that line's visible word gaps. Ghost letters come from the embedded font program itself. For TrueType, that is the glyphs that have outlines, mapped through the font's cmap as a PDF reader would. For Type 1, it is the declared `/CharSet`. Any character that some text in the document draws is subtracted. Fonts that carry all of printable ASCII were never cut down, and are skipped.
-6. **Traces.** It reads the document info and XMP (including `xmpMM:History`, document IDs and derived-from). It also collects annotations and form fields, attachment and script name trees, signature byte ranges, page thumbnails and `PieceInfo`. It parses the EXIF blocks of JPEG photos for camera, time and GPS. Every dated event goes on one timeline.
+6. **Tracking dots.** Every colour image at least 900 pixels on its short side is decoded at full resolution: JPEG, or raw RGB/CMYK. The image's resolution comes from the size the page shows it at. "Yellow" means pale pixels whose blue falls below their red and green by more than blank paper's own spread. Specks larger than half a millimetre are ink, not dots, and are dropped. Pieces of one dot split by JPEG are merged, and faint specks are discarded. The grid's angle and spacing come from the distances between neighbouring dots. It is then refined by least squares, working outward from the middle so a tilted scan stays on the grid. Shifting the dot pattern along each axis and counting the dots that land on dots gives the repeat period. All copies are folded into one and voted cell by cell. Every 15×8 window of the result, in all 8 orientations, is tried as a DocuColor block. A window counts only if its parity holds (or one dot can be put right), its fields are in range, and it has the all-dots separator column or a clear border.
+7. **Traces.** It reads the document info and XMP (including `xmpMM:History`, document IDs and derived-from). It also collects annotations and form fields, attachment and script name trees, signature byte ranges, page thumbnails and `PieceInfo`. It parses the EXIF blocks of JPEG photos for camera, time and GPS. Every dated event goes on one timeline.
 
 ## What has been tested
 
@@ -193,9 +211,10 @@ palimpsest --password secret locked.pdf  # files that need a password to open
   - comments, attachments, XMP history, and a photo with GPS in its EXIF;
   - content replaced with the old object left behind;
   - a redaction applied properly with PyMuPDF over a word-processor-style font subset, where the following text is kept in place as Acrobat does (PyMuPDF itself shifts it by one letter's width);
+  - a 600 dpi colour scan, JPEG-compressed with halved colour resolution and tilted 0.4°, of a page carrying a DocuColor dot code. It has a yellow highlighter stroke, and text drawn over some of the dots;
   - the same files as object streams, linearized, and encrypted (RC4 40/128-bit and AES-128/256, through qpdf), plus a password-locked file.
 
-  There are 43 unit tests.
+  There are 49 unit tests. Tracking dots are also tested on drawn pages with lost dots, an upside-down scan, and paper with a highlighter stroke and random yellow specks, which must give nothing.
 - **A real LibreOffice document.** A Writer file with names blacked out using a black character background, plus a black rectangle shape over a sentence, exported to PDF. palimpsest recovered all three passages, to the letter.
 - **Real public PDFs:**
   - IRS forms (Designer, with XFA and incremental saves);
@@ -211,6 +230,8 @@ palimpsest --password secret locked.pdf  # files that need a password to open
 
   The checks stay quiet on ordinary files. In the Mueller report they found only old redaction labels ("Investigative Technique", "Grand Jury") under newer "Harm to Ongoing Matter" boxes, and say exactly that: the redacted content itself was removed properly. Each false alarm found during this testing was fixed and is covered by a test or rule: frame borders, form fields, figure clipping, and labels.
 
+The tracking-dot search found no grid in any of these files. Only three of them have colour images large enough to be checked, all scanned at 200 dpi or less, and the extra search added no measurable time. **The dot decoder has not yet been run on a real printed-and-scanned page.** It has been tested on the generated scan above, which models a real one: JPEG at quality 85 with halved colour resolution, blur, noise, a tilt, and text and a highlighter stroke over the dots. Reports from real scans are welcome.
+
 palimpsest has **not** been run on a document known to leak in the wild. The best-known case, the January 2019 Manafort filing, was not downloadable from here. Running it on such documents is the obvious next test, and reports are welcome.
 
 ## Limits
@@ -218,6 +239,7 @@ palimpsest has **not** been run on a document known to leak in the wild. The bes
 - **A width is evidence, not an answer.** Many names can share a width. palimpsest says how many fit, and puts names next to a redaction only when few do, or when they come from your list or from recovered text. Ghost letters can also come from text removed elsewhere in the document, or from pages that were cut out of a longer original.
 
 - **It finds what is in the file, not what was in someone's head.** Properly redacted, flattened or re-saved PDFs ("Save As", "Print to PDF", "Sanitize") contain nothing to recover, and palimpsest will say so.
+- **Tracking dots need a colour scan at 300 dpi or better**, and survive JPEG only at decent quality. Black-and-white or greyscale scans, and anything re-compressed hard, lose them. Only the DocuColor layout is decoded. Newer printers use other codes, and some makers have stopped printing them. The time is the printer's own clock, which may be wrong and has no time zone. The serial may be six digits or eight. Printers that print no dots, and pages printed on an inkjet, leave nothing to find.
 - **Scanned pages are pictures.** A black bar burned into a scanned image can't be undone. palimpsest doesn't do OCR.
 - **Text needs a decodable font.** Fonts with no Unicode mapping and custom encodings can come out as symbols. Leftover content whose fonts are gone is read with a Latin fallback, and unreadable lines are dropped.
 - **Covered means overlapped by something drawn later**, judged from geometry and colour. Exotic cases slip through, such as blend modes, soft masks, patterns, and text drawn as vector outlines.
@@ -230,6 +252,7 @@ Use it on documents you are entitled to examine. Recovered text can be personal 
 
 - Real test documents: US Internal Revenue Service forms, the US Department of Justice's 2020 release of the Special Counsel's report, US Courts form AO 240, and *Attention Is All You Need* (Vaswani et al., arXiv:1706.03762). All were used for testing only and none are distributed here.
 - Test fixtures were generated with [ReportLab](https://www.reportlab.com/), [PyMuPDF](https://pymupdf.readthedocs.io/), [pikepdf](https://pikepdf.readthedocs.io/), [qpdf](https://qpdf.sourceforge.io/) and [LibreOffice](https://www.libreoffice.org/).
+- The tracking-dot decoding follows the EFF's *DocuColor Tracking Dot Decoding Guide* (Seth Schoen, Robert Lee, Patrick Murphy, Joel Alwen and Andrew "bunnie" Huang, 2005). For many more printer layouts, and for anonymising your own prints, see DEDA by Richter, Escher, Schönfeld and Strufe (*Forensic Analysis and Anonymisation of Printed Documents*, IH&MMSec 2018). palimpsest shares no code with it.
 - The width attack follows Bland, Iyer and Levchenko, *Story Beyond the Eye: Glyph Positions Break PDF Text Redaction* (PETS 2023), in its simplest form. The common-name lists are compiled from public census name frequencies.
 - Rust crates: [egui/eframe](https://github.com/emilk/egui) (the app), image, rfd, flate2, weezl, aes, md-5, sha2, chrono, clap, serde, ureq, self-replace.
 

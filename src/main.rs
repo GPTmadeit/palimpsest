@@ -5,6 +5,7 @@ mod constellation;
 mod content;
 mod crypt;
 mod doc;
+mod dots;
 mod filters;
 mod gui;
 mod hidden;
@@ -220,6 +221,13 @@ fn size(n: usize) -> String {
     }
 }
 
+fn dots_line(ui: &Ui, s: &dots::Scan) -> String {
+    match &s.docucolor {
+        Some(d) => format!("{}{}{}{}", ui.c("2", &format!("p{} printer serial ", s.page)), ui.c("1;93", &d.serial), ui.c("2", ", printed "), ui.c("1;93", &d.printed())),
+        None => ui.c("2", &format!("p{}: a printer's yellow tracking-dot pattern ({}×{}, {} copies), layout not public", s.page, s.period.0, s.period.1, s.repeats)),
+    }
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
 }
@@ -382,6 +390,9 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, guess: &[
         let letters: usize = o.ghosts.iter().map(|g| g.letters.len()).sum();
         ui.note(&format!("{} measured against the font  ·  {} still carried by the fonts", plural(o.slots.len(), "applied redaction", "applied redactions"), plural(letters, "ghost letter", "ghost letters")));
     }
+    if !rep.dots.scans.is_empty() {
+        ui.note(&format!("{} carrying a printer's yellow tracking dots", plural(rep.dots.scans.len(), "scanned page", "scanned pages")));
+    }
     let t = &rep.traces;
     ui.step(5, 5, "traces", &format!("{} on the timeline  ·  {} comments  ·  {} attachments  ·  {} photos with EXIF", t.timeline.len(), t.notes.len(), t.attachments.len(), t.photos.len()));
     println!();
@@ -409,6 +420,12 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, guess: &[
         }
         for g in o.ghosts.iter().take(3) {
             head.push(format!("{}{}", ui.c("2", &format!("{} still carries letters nothing draws: ", g.font)), ui.c("1;95", &g.letters.join(" "))));
+        }
+    } else if rep.recovered.is_empty() && rep.hidden.is_empty() && !rep.dots.scans.is_empty() {
+        label = "THE PRINTER SIGNED IT".to_string();
+        code = "1;93";
+        for s in &rep.dots.scans {
+            head.push(dots_line(ui, s));
         }
     } else if rep.recovered.is_empty() && rep.hidden.is_empty() {
         label = "NOTHING HIDDEN OR REMOVED FOUND".to_string();
@@ -440,6 +457,11 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, guess: &[
             for h in rep.hidden.iter().take(6) {
                 head.push(format!("{}{}", ui.c("2", &format!("p{} {}: ", h.page, h.kind.label())), ui.c("1;93", &clip(&h.text, 70))));
             }
+        }
+    }
+    if label != "THE PRINTER SIGNED IT" {
+        for s in &rep.dots.scans {
+            head.push(dots_line(ui, s));
         }
     }
     ui.boxed(code, &label, &head);
@@ -501,6 +523,30 @@ fn run_dig(file: &Path, extract: Option<&Path>, json: bool, all: bool, guess: &[
         }
         println!("   {}", ui.c("2", "A subset font keeps only the letters the document used when it was made. Text removed later"));
         println!("   {}", ui.c("2", "without re-embedding the font leaves its letters behind: the removed words contained these."));
+    }
+    if !rep.dots.scans.is_empty() {
+        ui.section("PRINTER TRACKING DOTS  (a faint yellow grid the printer added to the page, still in the scan)");
+        for s in &rep.dots.scans {
+            println!("   {}", dots_line(ui, s));
+            println!("   {}", ui.c("2", &format!("image {} ({}×{}, {:.0} dpi) · {} dots on a {:.2} × {:.2} mm grid · pattern every {}×{} places, {} copies on the page{}", s.object, s.width, s.height, s.dpi, s.dots, s.pitch_mm.0, s.pitch_mm.1, s.period.0, s.period.1, s.repeats, if s.angle.abs() >= 0.05 { format!(" · scan turned {:.2}°", s.angle) } else { String::new() })));
+            if let Some(d) = &s.docucolor {
+                println!();
+                let labels = ["par", "min", "", "", "hr", "day", "mon", "yr", "", "sep", "ser", "ser", "ser", "ser", "?"];
+                println!("   {}  {}", ui.c("2", "      "), ui.c("2", &labels.iter().map(|l| format!("{l:<4}")).collect::<String>()));
+                for (r, row) in d.matrix.iter().enumerate() {
+                    let cells: String = row.iter().map(|&b| if b { "●   " } else { "·   " }).collect();
+                    let tag = if r == 0 { "parity".to_string() } else { format!("{:>6}", 1 << (7 - r)) };
+                    println!("   {}  {}", ui.c("2", &tag), ui.c("93", cells.trim_end()));
+                }
+                let vals: String = (1..=15).map(|c| if matches!(c, 1 | 3 | 4 | 9 | 10) { "    ".to_string() } else { format!("{:<4}", format!("{:02}", d.column(c))) }).collect();
+                println!("   {}  {}", ui.c("2", "     ="), ui.c("1", vals.trim_end()));
+                println!();
+                println!("   {}", ui.c("2", &format!("{} of {} copies match on their own{}; read {}.", d.agreeing, s.repeats, if d.corrected > 0 { format!(", {} dot put right by parity", d.corrected) } else { String::new() }, d.orientation)));
+                println!("   {}", ui.c("2", "Xerox DocuColor layout as decoded by the EFF (2005). The time is the printer's own clock, zone unknown."));
+            } else {
+                println!("   {}", ui.c("2", "A repeating yellow-dot pattern, but not the DocuColor layout; other makers' codes are not public, so it is shown, not read."));
+            }
+        }
     }
     if !rep.ocr_pages.is_empty() {
         println!();
